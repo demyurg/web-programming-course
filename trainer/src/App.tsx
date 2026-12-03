@@ -6,29 +6,14 @@ import AttemptReview from "./components/AttemptReview";
 
 import { useEffect, useMemo, useRef, useState } from "react";
 
-import type {
-    ApiAnswer,
-    ApiAttempt,
-    ApiResult,
-    ApiSet,
-    ApiTask,
-} from "./api/trainerApi";
-import {
-    ApiError,
-    createAttempt,
-    deleteAnswer,
-    fetchSet,
-    getAttempt,
-    getResult,
-    putAnswer,
-    submitAttempt,
-} from "./api/trainerApi";
-
+import type { ApiAnswer, ApiAttempt, ApiResult, ApiSet, ApiTask } from "./api/trainerApi";
+import { ApiError, createAttempt, deleteAnswer, fetchSet, getAttempt, getResult, putAnswer, submitAttempt } from "./api/trainerApi";
+import { isLocalSaveEnabled, setLocalSaveEnabled, saveCachedAttempt, readCachedAttempt, clearCachedAttempt } from "./storage";
 
 const SET_ID = "web-basics";
 const ATTEMPT_ID_KEY = "trainer.attemptId";
 
-function readStoredAttemptId(): string | null {
+function readStoredAttemptId(): string | null {                          //достает сохраненный id попытки из памяти браузера
     try {
         return localStorage.getItem(ATTEMPT_ID_KEY);
     } catch {
@@ -36,7 +21,7 @@ function readStoredAttemptId(): string | null {
     }
 }
 
-function storeAttemptId(id: string | null) {
+function storeAttemptId(id: string | null) {                             //сохранение/удаление id попытки в памяти браузера
     try {
         if (id) localStorage.setItem(ATTEMPT_ID_KEY, id);
         else localStorage.removeItem(ATTEMPT_ID_KEY);
@@ -45,7 +30,7 @@ function storeAttemptId(id: string | null) {
     }
 }
 
-function describeError(error: unknown): string {
+function describeError(error: unknown): string {                        //ошибка в понятный текст
     if (error instanceof ApiError) {
         if (error.code === "NETWORK_ERROR") {
             return "Нет соединения с учебным сервером. Проверьте, запущен ли сервер, и повторите.";
@@ -67,6 +52,7 @@ export default function App() {
 
     //попытка на сервере
     const [attempt, setAttempt] = useState<ApiAttempt | null>(null);
+    const [confirmedAttempt, setConfirmedAttempt] = useState<ApiAttempt | null>(null);  //последняя попытка на сервере
     const [attemptLoading, setAttemptLoading] = useState(false);
     const [attemptError, setAttemptError] = useState<string | null>(null);
 
@@ -74,13 +60,16 @@ export default function App() {
     const [result, setResult] = useState<ApiResult | null>(null);
     const [resultError, setResultError] = useState<string | null>(null);
 
-    //во время любого запроса блокируем действия
+    //во время любого запроса блокируем кнопки
     const [busy, setBusy] = useState(false);
 
     //повтор последнего действия
     const [retry, setRetry] = useState<(() => void) | null>(null);
 
     const [showReview, setShowReview] = useState(false);
+
+    const [saveLocally, setSaveLocally] = useState(isLocalSaveEnabled);                   //состояние галочки
+    const [offlineMode, setOfflineMode] = useState(false);                 //показывает, что сейчас отображаются локальные данные, а не серверные
 
     const answers: ApiAnswer[] = attempt?.answers ?? [];
     const submitted = attempt?.status === "submitted";
@@ -101,9 +90,18 @@ export default function App() {
         return { completed, total };
     }, [set, answers]);
 
-    useEffect(() => {
-        let cancelled = false;
+    useEffect(() => {                                     // автоматическое локальное сохранение
+        if (saveLocally && set && confirmedAttempt) {
+            saveCachedAttempt({
+                set: set,
+                attempt: confirmedAttempt,
+                result: result
+            });
+        }
+    }, [saveLocally, set, confirmedAttempt, result]);
 
+    useEffect(() => {                                     //загрузка модуля
+        let cancelled = false;
         async function load() {
             setSetLoading(true);
             setSetError(null);
@@ -114,9 +112,18 @@ export default function App() {
                 setSelectedTaskId((prev) => prev ?? data.tasks[0]?.id ?? null);
             } catch (error) {
                 if (cancelled) return;
-                setSetError(describeError(error));
+
+                const cached = readCachedAttempt();
+
+                if (cached) {
+                    setSet(cached.set);
+                    setSelectedTaskId(cached.set.tasks[0]?.id ?? null);
+                    setOfflineMode(true);
+                } else {
+                    setSetError(describeError(error));
+                }
             } finally {
-                if (!cancelled) setSetLoading(false);
+                if (!cancelled) setSetLoading(false);                          //выключаем индикатор загрузки
             }
         }
 
@@ -126,12 +133,10 @@ export default function App() {
         };
     }, []);
 
-    useEffect(() => {
+    useEffect(() => {                                                        //восстановление при перезагрузке
         const storedId = readStoredAttemptId() as string;
         if (!storedId) return;
-
         let cancelled = false;
-
         async function restore() {
             setAttemptLoading(true);
             setAttemptError(null);
@@ -139,7 +144,8 @@ export default function App() {
                 const data = await getAttempt(storedId);
                 if (cancelled) return;
                 setAttempt(data);
-                setSelectedTaskId((prev) => prev ?? set?.tasks[0]?.id ?? null);
+                setConfirmedAttempt(data);
+                setSelectedTaskId((prev) => prev ?? set?.tasks[0]?.id ?? null);                                    //обновление состояния; 
 
                 if (data.status === "submitted") {
                     try {
@@ -149,12 +155,20 @@ export default function App() {
                         if (!cancelled) setResultError(describeError(error));
                     }
                 }
-            } catch {
+            } catch (error) {
                 if (cancelled) return;
-                setAttemptError(
-                    "Не удалось восстановить подтверждённую попытку. Начните новую."
-                );
-                storeAttemptId(null);
+
+                const cached = readCachedAttempt();
+
+                if (cached && cached.attempt.id === storedId) {
+                    setAttempt(cached.attempt);
+                    setConfirmedAttempt(cached.attempt);
+                    setResult(cached.result);
+                    setOfflineMode(true);
+                    setAttemptError(null);
+                } else {
+                    setAttemptError(describeError(error));
+                }
             } finally {
                 if (!cancelled) setAttemptLoading(false);
             }
@@ -176,8 +190,11 @@ export default function App() {
 
         try {
             const data = await createAttempt(SET_ID);
+            setOfflineMode(false);
+            clearCachedAttempt();
             storeAttemptId(data.id);
             setAttempt(data);
+            setConfirmedAttempt(data);
             setRetry(null);
         } catch (error) {
             setAttemptError(describeError(error));
@@ -210,6 +227,7 @@ export default function App() {
                 try {
                     const updated = await putAnswer(attempt.id, answer);
                     setAttempt(updated);
+                    setConfirmedAttempt(updated);
                     setRetry(null);
                 } catch (error) {
                     setAttempt(previousAttempt);
@@ -230,6 +248,7 @@ export default function App() {
         try {
             const updated = await putAnswer(attempt.id, answer);
             setAttempt(updated);
+            setConfirmedAttempt(updated);
             setRetry(null);
         } catch (error) {
             setAttempt(previousAttempt);
@@ -255,6 +274,7 @@ export default function App() {
         try {
             const updated = await deleteAnswer(attempt.id, taskId);
             setAttempt(updated);
+            setConfirmedAttempt(updated);
             setRetry(null);
         } catch (error) {
             setAttempt(previousAttempt);
@@ -285,6 +305,7 @@ export default function App() {
             const r = await submitAttempt(attempt.id);
             setResult(r);
             setAttempt((prev) => (prev ? { ...prev, status: "submitted" } : prev));
+            setConfirmedAttempt((prev) => prev ? { ...prev, status: "submitted" } : prev);
             setRetry(null);
         } catch (error) {
             setAttemptError(describeError(error));
@@ -295,12 +316,6 @@ export default function App() {
     };
 
     const restart = async () => {
-        storeAttemptId(null);
-        setAttempt(null);
-        setResult(null);
-        setResultError(null);
-        setAttemptError(null);
-        setShowReview(false);
         await startAttempt();
     };
 
@@ -326,6 +341,44 @@ export default function App() {
                 <>
                     <h1>{set.title}</h1>
                     <p>Всего заданий: {set.tasks.length}</p>
+
+                    <label>
+                        <input
+                            type="checkbox"
+                            checked={saveLocally}
+                            disabled={busy || attemptLoading}
+                            onChange={(event) => {
+                                const enabled = event.target.checked;
+                                setSaveLocally(enabled);
+                                setLocalSaveEnabled(enabled);
+                            }}
+                        />
+                        Сохранять попытку локально
+                    </label>
+
+                    {offlineMode && (
+                        <section>
+                            <p role="status">
+                                Восстановлена локальная копия попытки.
+                                Доступен только просмотр.
+                            </p>
+
+                            <button
+                                type="button"
+                                onClick={() => window.location.reload()}
+                            >
+                                Повторить подключение
+                            </button>
+
+                            <button
+                                type="button"
+                                disabled={busy}
+                                onClick={() => void restart()}
+                            >
+                                Начать новую попытку
+                            </button>
+                        </section>
+                    )}
 
                     {attemptError && (
                         <section role="alert">
@@ -391,7 +444,7 @@ export default function App() {
                                 );
                             })}
 
-                            <button type="button" disabled={busy} onClick={() => void restart()}>
+                            <button type="button" disabled={busy || offlineMode} onClick={() => void restart()}>
                                 Начать новую попытку
                             </button>
                         </section>
@@ -445,7 +498,7 @@ export default function App() {
                                         <>
                                             <TaskCard
                                                 task={selectedTask}
-                                                disabled={busy}
+                                                disabled={busy || offlineMode}
                                                 answer={answers.find((a) => a.taskId === selectedTask.id)}
                                                 onAnswerChange={(newAnswer) => void saveAnswer(newAnswer)}
                                                 onClearAnswer={(taskId) => void clearAnswer(taskId)}
@@ -483,7 +536,7 @@ export default function App() {
 
                                             <button
                                                 type="button"
-                                                disabled={busy}
+                                                disabled={busy || offlineMode}
                                                 onClick={() => void finishAttempt()}
                                             >
                                                 Завершить попытку
@@ -497,8 +550,8 @@ export default function App() {
                                         <AttemptReview
                                             tasks={set.tasks}
                                             answers={answers}
-                                            canClear={!submitted}
-                                            busy={busy}
+                                            canClear={!submitted && !offlineMode}
+                                            busy={busy || offlineMode}
                                             onClearAnswer={(taskId) => void clearAnswer(taskId)}
                                         />
                                     )}
