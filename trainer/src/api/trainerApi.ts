@@ -1,5 +1,10 @@
-//сеть и разбор ответов
-const BASE_URL = "http://localhost:3001";
+let baseUrl = "http://localhost:3001";
+let accessCode = "";
+
+export function configureApi(url: string, code: string): void {
+    baseUrl = url.trim().replace(/\/+$/, "");
+    accessCode = code.trim();
+}
 
 export type ApiOption = {
   id: string;
@@ -31,6 +36,11 @@ export type ApiSetSummary = {
   taskCount: number;
 };
 
+export type ApiAvailableSets = {
+    sets: ApiSetSummary[];
+    currentAttemptId: string | null;
+};
+
 export type ApiSet = {
   id: string;
   title: string;
@@ -56,26 +66,26 @@ export type ApiAttempt = {
   setId: string;
   status: "in-progress" | "submitted";
   answers: ApiAnswer[];
+  tasks: ApiTask[];
 };
 
 export type ApiResultItem = {
   taskId: string;
   status: "correct" | "incorrect" | "unanswered" | "pending-review";
-  score: number | null;
-  maxScore: number;
-  feedback: string;
+  score: number | null;       //null - «ожидает проверки» (общий балл)
+  maxScore: number;           //максимально возможный балл
+  feedback: string;           //текст статуса
 };
 
 export type ApiResult = {
   attemptId: string;
   status: "graded" | "pending-review";
-  score: number | null;                       //null = ожидает проверки, не ноль
+  score: number | null;                      
   maxScore: number;
   items: ApiResultItem[];
 };
 
-//внутренняя обвязка
-
+//свой класс ошибки, чтобы отделять сетевые сбои (нет связи) от ошибок самого сервера (400 или 500).
 class ApiError extends Error {
   status: number;
   code: string;
@@ -88,16 +98,23 @@ class ApiError extends Error {
   }
 }
 
-export { ApiError };
+export {ApiError};                      //экспортируем ошибку, чтобы App.tsx мог её использовать для проверки типа
+
+//универсальный запрос, единая функция для всех запросов (ловит сетевые ошибки - если сервер выключен)
+//ассинхронная - внутри будут запросы по сети, нужно время
 
 async function request<T>(
-  path: string,
-  init?: RequestInit & { demoFail?: boolean }
+  path: string,                                                    //путь на сервере
+  init?: RequestInit & { demoFail?: boolean }                      //настройки запроса (стандартные настройки браузера + поле для проверки ошибки)
 ): Promise<T> {
   const headers: Record<string, string> = {
-    "Content-Type": "application/json",
+    "Content-Type": "application/json",                            //заголовки добавляем
     ...(init?.headers as Record<string, string> | undefined),
   };
+
+  if (accessCode) {
+    headers["X-Access-Code"] = accessCode;
+  }
 
   if (init?.demoFail) {
     headers["X-Demo-Fail"] = "1";
@@ -105,7 +122,7 @@ async function request<T>(
 
   let response: Response;
   try {
-    response = await fetch(`${BASE_URL}${path}`, {
+    response = await fetch(`${baseUrl}${path}`, {
       ...init,
       headers,
     });
@@ -114,6 +131,7 @@ async function request<T>(
     throw new ApiError(0, "NETWORK_ERROR", "Нет соединения с учебным сервером.");
   }
 
+  //если сервер вернул ошибку — вытаскивает её из JSON
   if (!response.ok) {
     let code = "HTTP_ERROR";
     let message = `Ошибка сервера (${response.status}).`;
@@ -134,30 +152,34 @@ async function request<T>(
     return undefined as T;
   }
 
-  return (await response.json()) as T;
+  return (await response.json()) as T;    //ждем пока действие не завершится - await
 }
 
-//публичные функции API
+//публичные методы API (каждая отвечает за строго один эндпоинт/маршрут, внутри передает нужный метод (GET, POST, PUT, DELETE)
 export function fetchSets(): Promise<ApiSetSummary[]> {
   return request<ApiSetSummary[]>("/api/sets");
+}
+
+export function fetchAvailableSets(): Promise<ApiAvailableSets> {
+    return request<ApiAvailableSets>("/api/available-sets");
 }
 
 export function fetchSet(setId: string): Promise<ApiSet> {
   return request<ApiSet>(`/api/sets/${encodeURIComponent(setId)}`);
 }
 
-export function createAttempt(setId: string): Promise<ApiAttempt> {
+export function createAttempt(setId: string): Promise<ApiAttempt> {                  //создание попытки
   return request<ApiAttempt>("/api/attempts", {
     method: "POST",
     body: JSON.stringify({ setId }),
   });
 }
 
-export function getAttempt(attemptId: string): Promise<ApiAttempt> {
+export function getAttempt(attemptId: string): Promise<ApiAttempt> {                       //восстановление попытки
   return request<ApiAttempt>(`/api/attempts/${encodeURIComponent(attemptId)}`);
 }
 
-export function putAnswer(
+export function putAnswer(                                                                //сохранение ответа
   attemptId: string,
   answer: ApiAnswer,
   options?: { demoFail?: boolean }
@@ -190,7 +212,7 @@ export function deleteAnswer(
   );
 }
 
-export function submitAttempt(attemptId: string): Promise<ApiResult> {
+export function submitAttempt(attemptId: string): Promise<ApiResult> {                          //завершение попытки
   return request<ApiResult>(
     `/api/attempts/${encodeURIComponent(attemptId)}/submit`,
     {

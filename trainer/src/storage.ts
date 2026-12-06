@@ -8,10 +8,27 @@ const CACHE_KEY = "trainer.cachedAttempt";
 const SAVE_ENABLED_KEY = "trainer.saveLocally";
 
 export type CachedAttempt = {
+    apiUrl: string;
+    accessCodeHash: string;
     set: ApiSet;
     attempt: ApiAttempt;
     result: ApiResult | null;
 };
+
+//нормализация адреса сервера
+function normalizeUrl(url: string): string {
+    return url.trim().replace(/\/+$/, "");
+}
+
+//получение хеша кода доступа
+async function hashAccessCode(code: string): Promise<string> {
+    const data = new TextEncoder().encode(code.trim());
+    const hash = await crypto.subtle.digest("SHA-256", data);
+
+    return Array.from(new Uint8Array(hash))
+        .map((byte) => byte.toString(16).padStart(2, "0"))
+        .join("");
+}
 
 //проверка состояния галочки
 export function isLocalSaveEnabled(): boolean {
@@ -28,20 +45,51 @@ export function setLocalSaveEnabled(enabled: boolean): void {
 }
 
 //сохранение попытки
-export function saveCachedAttempt(data: CachedAttempt): void {
+export async function saveCachedAttempt(
+    apiUrl: string,
+    accessCode: string,
+    data: {
+        set: ApiSet;
+        attempt: ApiAttempt;
+        result: ApiResult | null;
+    }
+): Promise<void> {
     if (!isLocalSaveEnabled()) return;
 
-    localStorage.setItem(CACHE_KEY, JSON.stringify(data));
+    const cached: CachedAttempt = {
+        apiUrl: normalizeUrl(apiUrl),
+        accessCodeHash: await hashAccessCode(accessCode),
+        ...data
+    };
+
+    if (!isLocalSaveEnabled()) return;
+
+    localStorage.setItem(CACHE_KEY, JSON.stringify(cached));
 }
 
 //восстановление попытки
-export function readCachedAttempt(): CachedAttempt | null {
+export async function readCachedAttempt(
+    apiUrl: string,
+    accessCode: string
+): Promise<CachedAttempt | null> {
     if (!isLocalSaveEnabled()) return null;
 
     try {
         const data = localStorage.getItem(CACHE_KEY);
 
-        return data ? JSON.parse(data) : null;
+        if (!data) return null;
+
+        const cached: CachedAttempt = JSON.parse(data);
+
+        if (cached.apiUrl !== normalizeUrl(apiUrl)) {
+            return null;
+        }
+
+        if (cached.accessCodeHash !== await hashAccessCode(accessCode)) {
+            return null;
+        }
+
+        return cached;
     } catch {
         return null;
     }
