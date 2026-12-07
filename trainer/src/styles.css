@@ -1,0 +1,384 @@
+﻿* {
+  margin: 0;
+  padding: 0;
+  box-sizing: border-box;
+}
+
+body {
+  font-family: "Segoe UI", Arial, sans-serif;
+  line-height: 1.6;
+  color: #2b2724;
+  background: #f7f4ef;
+  padding: 16px;
+}
+
+h1 {
+  font-size: 1.5rem;
+  margin-bottom: 8px;
+}
+
+/* Общие раскладки */
+.task-layout {
+  display: grid;
+  gap: 1rem;
+  grid-template-columns: 1fr;
+  margin-top: 16px;
+}
+
+.task-list {
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.task-list button {
+  width: 100%;
+  padding: 10px 14px;
+  background: #fffdf9;
+  border: 1px solid #e3dbd0;
+  border-radius: 10px;
+  font: inherit;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.task-list button:hover {
+  border-color: #8b5e3c;
+}
+
+.task-list button[aria-pressed="true"] {
+  background: #8b5e3c;
+  color: #fff;
+  border-color: #8b5e3c;
+}
+
+.task-card {
+  background: #fffdf9;
+  border: 1px solid #e3dbd0;
+  border-radius: 16px;
+  padding: 20px;
+}
+
+.task-card h3 {
+  font-size: 1.2rem;
+  margin-bottom: 8px;
+}
+
+.task-card p {
+  margin-bottom: 8px;
+}
+
+.task-card pre {
+  background: #f2ece4;
+  border-radius: 8px;
+  padding: 12px;
+  overflow-x: auto;
+  font-family: "Consolas", "Courier New", monospace;
+  font-size: 0.9rem;
+  margin-bottom: 12px;
+}
+
+/* Формы ввода */
+.options-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 12px;
+}
+
+.option-label {
+  display: flex;
+  align-items: center;
+  cursor: pointer;
+  padding: 8px;
+  border-radius: 8px;
+  background: #f7f4ef;
+}
+
+.option-label:hover {
+  background: #e3dbd0;
+}
+
+.option-label input {
+  margin-right: 10px;
+}
+
+.text-answer textarea {
+  width: 100%;
+  padding: 12px;
+  border: 1px solid #e3dbd0;
+  border-radius: 8px;
+  font: inherit;
+  resize: vertical;
+  margin-top: 8px;
+}
+
+/* Кнопки */
+.btn-finish {
+  margin-top: 20px;
+  padding: 12px 24px;
+  background: #8b5e3c;
+  color: white;
+  border: none;
+  border-radius: 8px;
+  font-size: 1rem;
+  cursor: pointer;
+  transition: background 0.2s ease;
+}
+
+.btn-finish:hover {
+  background: #6f4a2e;
+}
+
+.btn-secondary {
+  padding: 12px 24px;
+  background: #6d665e;
+  color: white;
+  border: none;
+  border-radius: 8px;
+  font-size: 1rem;
+  cursor: pointer;
+  transition: background 0.2s ease;
+}
+
+.btn-secondary:hover {
+  background: #504a44;
+}
+
+.btn-clear {
+  margin-top: 12px;
+  padding: 8px 16px;
+  background: transparent;
+  color: #c0392b;
+  border: 1px solid #c0392b;
+  border-radius: 8px;
+  font-size: 0.9rem;
+  cursor: pointer;
+  transition: all 0.2s ease;
+}
+
+.btn-clear:hover {
+  background: #c0392b;
+  color: white;
+}
+
+.action-buttons {
+  display: flex;
+  gap: 12px;
+  margin-top: 20px;
+  flex-wrap: wrap;
+}
+
+/* Предупреждения и ошибки */
+.missed-warning {
+  color: #c0392b;
+  font-size: 0.9rem;
+  margin-bottom: 12px;
+}
+
+.error-banner {
+  background: #fce4e4;
+  border: 1px solid #c0392b;
+  color: #c0392b;
+  padding: 12px 16px;
+  border-radius: 8px;
+  margin-bottom: 16px;
+  max-width: 400px;
+  text-align: left;
+}
+
+.center-screen {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  min-height: 80vh;
+  text-align: center;
+}
+
+.form-group {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  width: 100%;
+  max-width: 400px;
+  margin-top: 24px;
+  background: #fffdf9;
+  padding: 24px;
+  border-radius: 16px;
+  border: 1px solid #e3dbd0;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.05);
+}
+
+.form-group label {
+  display: flex;
+  flex-direction: column;
+  font-weight: 600;
+  color: #2b2724;
+  text-align: left;
+  gap: 8px;
+}
+
+.form-group input {
+  padding: 12px;
+  border: 1px solid #e3dbd0;
+  border-radius: 8px;
+  font: inherit;
+  background: #f7f4ef;
+  transition: border-color 0.2s;
+}
+
+.form-group input:focus {
+  outline: none;
+  border-color: #8b5e3c;
+  background: #fff;
+}
+
+.form-group .btn-finish {
+  margin-top: 8px;
+  width: 100%;
+}
+
+.module-list {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  max-width: 600px;
+  width: 100%;
+  margin: 24px auto;
+}
+
+.module-card {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  background: #fffdf9;
+  padding: 20px;
+  border-radius: 12px;
+  border: 1px solid #e3dbd0;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.04);
+}
+
+.module-info h3 {
+  font-size: 1.1rem;
+  margin-bottom: 4px;
+  color: #2b2724;
+}
+
+.module-info p {
+  font-size: 0.9rem;
+  color: #6d665e;
+  margin: 0;
+}
+
+.result-header {
+  text-align: center;
+  margin-bottom: 32px;
+  padding: 24px;
+  background: #fffdf9;
+  border-radius: 16px;
+  border: 1px solid #e3dbd0;
+}
+
+.result-header h1 {
+  font-size: 1.8rem;
+  margin-bottom: 12px;
+}
+
+.result-score {
+  font-size: 1.2rem;
+  font-weight: bold;
+  color: #8b5e3c;
+}
+
+.result-status {
+  font-size: 1rem;
+  color: #6d665e;
+  margin-top: 8px;
+}
+
+/* Список карточек с ответами */
+.review-list {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  margin: 20px 0;
+}
+
+/* Объединенный стиль карточки обзора */
+.review-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 16px;
+  background: #fffdf9;
+  border: 1px solid #e3dbd0;
+  border-radius: 12px;
+}
+
+/* Статусы */
+.status-badge {
+  display: inline-block;
+  padding: 4px 10px;
+  border-radius: 20px;
+  font-size: 0.85rem;
+  font-weight: bold;
+  width: fit-content;
+}
+
+.status-correct {
+  background: #e8f5e9;
+  color: #2e7d32;
+}
+
+.status-incorrect {
+  background: #ffebee;
+  color: #c62828;
+}
+
+.status-pending {
+  background: #fff8e1;
+  color: #f57f17;
+}
+
+.status-unanswered {
+  background: #f5f5f5;
+  color: #757575;
+}
+
+/* Адаптив */
+@media (min-width: 768px) {
+  .task-layout {
+    grid-template-columns: 240px minmax(0, 1fr);
+  }
+}
+
+@media (min-width: 1024px) {
+  .task-layout {
+    grid-template-columns: 280px minmax(0, 1fr);
+  }
+}
+
+@media (min-width: 1280px) {
+  body {
+    padding: 24px;
+  }
+  .task-layout {
+    grid-template-columns: 320px minmax(0, 1fr);
+  }
+}
+
+@media (max-width: 767px) {
+  .task-list {
+    flex-direction: row;
+    overflow-x: auto;
+    padding-bottom: 4px;
+  }
+
+  .task-list button {
+    width: auto;
+    white-space: nowrap;
+  }
+}
