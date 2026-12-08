@@ -209,7 +209,7 @@ export default function App() {
             alignItems: "center",
           }}
         >
-          <span>⚠️ {actionState.message} (Введённый ответ сохранён, вы можете повторить действие)</span>
+          <span> {actionState.message} (Введённый ответ сохранён, вы можете повторить действие)</span>
           <button type="button" onClick={() => setActionState({ status: "idle" })}>
             Скрыть
           </button>
@@ -290,7 +290,7 @@ export default function App() {
                     borderRadius: "4px",
                   }}
                 >
-                  📋 Обзор / Результат
+                  Обзор попытки
                 </button>
 
                 <TaskList
