@@ -1,13 +1,26 @@
-import type { Option, SetSummary, TrainingSet, Task, Attempt, Answer, ResultItem, AttemptResult } from "./domain"
+import type { Option, SetSummary, Task, Attempt, Answer, ResultItem, AttemptResult, AvailableSets } from "./domain"
 
-const API_BASE_URL = "http://localhost:3001"
+export type ApiConnection = {
+    baseUrl: string
+    accessCode: string
+}
 
-async function requestJson(path: string, options?: RequestInit): Promise<unknown> {
-    const response = await fetch(`${API_BASE_URL}${path}`, options)
+const connection = {
+    baseUrl: "http://localhost:3001",
+    accessCode: "DEMO-A6"
+}
+
+async function requestJson(path: string, options: RequestInit | undefined, connection: ApiConnection): Promise<unknown> {
+    const response = await fetch(`${connection.baseUrl}${path}`, {
+        ...options,
+        headers: {
+            ...options?.headers,
+            "X-Access-Code": connection.accessCode
+        }
+    })
 
     if (!response.ok) {
         throw new Error(`HTTP ${response.status}`)
-
     }
 
     return response.json()
@@ -24,16 +37,6 @@ function isSetSummary(value: unknown): value is SetSummary {
         typeof item.title === "string" &&
         typeof item.taskCount === "number"
 
-}
-
-export async function getSets(): Promise<SetSummary[]> {
-    const data = await requestJson("/api/sets")
-
-    if (!Array.isArray(data) || !data.every(isSetSummary)) {
-        throw new Error("Сервер вернул некорректный список модулей")
-    }
-
-    return data
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -66,14 +69,6 @@ function isTask(value: unknown): value is Task {
     return value.kind === "short-text"
 }
 
-function isTrainingSet(value: unknown): value is TrainingSet {
-    if (!isRecord(value)) return false
-
-    return typeof value.id === "string" &&
-        typeof value.title === "string" &&
-        Array.isArray(value.tasks) &&
-        value.tasks.every(isTask)
-}
 
 function isAnswer(value: unknown): value is Answer {
     if (!isRecord(value)) return false
@@ -101,6 +96,8 @@ function isAttempt(value: unknown): value is Attempt {
     return typeof value.id === "string" &&
         typeof value.setId === "string" &&
         hasValidStatus &&
+        Array.isArray(value.tasks) &&
+        value.tasks.every(isTask) &&
         Array.isArray(value.answers) &&
         value.answers.every(isAnswer)
 }
@@ -136,38 +133,15 @@ function isAttemptResult(value: unknown): value is AttemptResult {
         value.items.every(isResultItem)
 }
 
-export async function getSet(id: string): Promise<TrainingSet> {
-    const data = await requestJson(
-        `/api/sets/${encodeURIComponent(id)}`
-    )
-
-    if (!isTrainingSet(data)) {
-        throw new Error("Сервер вернул некорректный модуль")
-
-    }
-
-    return data
-}
-
-export async function createAttempt(setId: string): Promise<Attempt> {
+export async function createAttempt(setId: string, connection: ApiConnection): Promise<Attempt> {
     const data = await requestJson("/api/attempts", {
         method: "POST",
         headers: {
             "Content-Type": "application/json"
         },
         body: JSON.stringify({ setId })
-    })
-
-    if (!isAttempt(data)) {
-        throw new Error("Сервер вернул некорректную попытку")
-    }
-
-    return data
-}
-
-export async function getAttempt(id: string): Promise<Attempt> {
-    const data = await requestJson(
-        `/api/attempts/${encodeURIComponent(id)}`
+    },
+        connection
     )
 
     if (!isAttempt(data)) {
@@ -177,7 +151,21 @@ export async function getAttempt(id: string): Promise<Attempt> {
     return data
 }
 
-export async function saveAnswer(attemptId: string, answer: Answer): Promise<Attempt> {
+export async function getAttempt(id: string, connection: ApiConnection): Promise<Attempt> {
+    const data = await requestJson(
+        `/api/attempts/${encodeURIComponent(id)}`,
+        undefined,
+        connection
+    )
+
+    if (!isAttempt(data)) {
+        throw new Error("Сервер вернул некорректную попытку")
+    }
+
+    return data
+}
+
+export async function saveAnswer(attemptId: string, answer: Answer, connection: ApiConnection): Promise<Attempt> {
     const data = await requestJson(
         `/api/attempts/${encodeURIComponent(attemptId)}/answers/${encodeURIComponent(answer.taskId)}`,
         {
@@ -186,7 +174,8 @@ export async function saveAnswer(attemptId: string, answer: Answer): Promise<Att
                 "Content-Type": "application/json"
             },
             body: JSON.stringify(answer)
-        }
+        },
+        connection
     )
 
     if (!isAttempt(data)) {
@@ -196,15 +185,13 @@ export async function saveAnswer(attemptId: string, answer: Answer): Promise<Att
     return data
 }
 
-export async function clearAnswer(
-    attemptId: string,
-    taskId: string
-): Promise<Attempt> {
+export async function clearAnswer(attemptId: string, taskId: string, connection: ApiConnection): Promise<Attempt> {
     const data = await requestJson(
         `/api/attempts/${encodeURIComponent(attemptId)}/answers/${encodeURIComponent(taskId)}`,
         {
             method: "DELETE"
-        }
+        },
+        connection
     )
 
     if (!isAttempt(data)) {
@@ -214,7 +201,7 @@ export async function clearAnswer(
     return data
 }
 
-export async function submitAttempt(attemptId: string): Promise<AttemptResult> {
+export async function submitAttempt(attemptId: string, connection: ApiConnection): Promise<AttemptResult> {
     const data = await requestJson(
         `/api/attempts/${encodeURIComponent(attemptId)}/submit`,
         {
@@ -223,7 +210,8 @@ export async function submitAttempt(attemptId: string): Promise<AttemptResult> {
                 "Content-Type": "application/json"
             },
             body: JSON.stringify({})
-        }
+        },
+        connection
     )
 
     if (!isAttemptResult(data)) {
@@ -233,13 +221,40 @@ export async function submitAttempt(attemptId: string): Promise<AttemptResult> {
     return data
 }
 
-export async function getResult(attemptId: string): Promise<AttemptResult> {
+export async function getResult(attemptId: string, connection: ApiConnection): Promise<AttemptResult> {
     const data = await requestJson(
-        `/api/attempts/${encodeURIComponent(attemptId)}/result`
+        `/api/attempts/${encodeURIComponent(attemptId)}/result`,
+        undefined,
+        connection
     )
 
     if (!isAttemptResult(data)) {
         throw new Error("Сервер вернул некорректный результат")
+    }
+
+    return data
+}
+
+function isAvailableSets(value: unknown): value is AvailableSets {
+    if (!isRecord(value)) return false
+
+    return Array.isArray(value.sets) &&
+        value.sets.every(isSetSummary) &&
+        (
+            value.currentAttemptId === null ||
+            typeof value.currentAttemptId === "string"
+        )
+}
+
+export async function getAvailableSets(connection: ApiConnection): Promise<AvailableSets> {
+    const data = await requestJson(
+        "/api/available-sets",
+        undefined,
+        connection
+    )
+
+    if (!isAvailableSets(data)) {
+        throw new Error("Сервер вернул некорректный каталог модулей")
     }
 
     return data

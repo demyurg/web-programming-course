@@ -1,14 +1,13 @@
-import { useState, useReducer, useEffect } from "react";
-import { getAttempt, getResult, createAttempt, getSet, saveAnswer as saveAnswerRequest, clearAnswer as clearAnswerRequest, submitAttempt } from "./trainerApi";
+import { useState, useReducer } from "react";
+import { getAvailableSets, getAttempt, getResult, createAttempt, saveAnswer as saveAnswerRequest, clearAnswer as clearAnswerRequest, submitAttempt } from "./trainerApi";
 import { attemptReducer, initialAttemptState } from "./attempt";
 import { isAnswerFilled, calcProgress } from "./domain";
-import type { Answer, Attempt, TrainingSet, AttemptResult } from "./domain";
+import type { Answer, Attempt, TrainingSet, AttemptResult, SetSummary } from "./domain";
 import { TaskList } from "./TaskList";
 import { TaskCard } from "./TaskCard";
 import { Review } from "./Review";
-
-const ATTEMPT_STORAGE_KEY = "trainer.attemptId"
-
+import { ConnectionScreen, ModuleList } from "./ConnectionScreen";
+import type { ApiConnection } from "./trainerApi"
 
 type AnswerSaveState =
     | { status: "idle" }
@@ -23,113 +22,158 @@ export default function App() {
     const [isReviewOpen, setIsReviewOpen] = useState(false)
     const [serverAttempt, setServerAttempt] = useState<Attempt | null>(null)
     const [trainingSet, setTrainingSet] = useState<TrainingSet | null>(null)
-    const [startError, setStartError] = useState<string | null>(null)
     const [answerSaveState, setAnswerSaveState] = useState<AnswerSaveState>({ status: "idle" })
     const [isClearing, setIsClearing] = useState(false)
     const [clearError, setClearError] = useState("")
     const [result, setResult] = useState<AttemptResult | null>(null)
     const [isSubmitting, setIsSubmitting] = useState(false)
     const [submitError, setSubmitError] = useState("")
-    const [restoreNotice, setRestoreNotice] = useState("")
 
-    useEffect(() => {
-        let cancelled = false
+    const [connection, setConnection] = useState<ApiConnection | null>(null)
+    const [availableSets, setAvailableSets] = useState<SetSummary[]>([])
+    const [isConnecting, setIsConnecting] = useState(false)
+    const [isStarting, setIsStarting] = useState(false)
+    const [connectionError, setConnectionError] = useState("")
 
-        async function startAttempt() {
-            try {
-                const loadedSet = await getSet("web-basics")
-                const savedAttemptId = localStorage.getItem(
-                    ATTEMPT_STORAGE_KEY
+    function openAttempt(loadedAttempt: Attempt, sets: SetSummary[], loadedResult: AttemptResult | null) {
+        const summary = sets.find(
+            (set) => set.id === loadedAttempt.setId
+        )
+
+        setTrainingSet({
+            id: loadedAttempt.setId,
+            title: summary?.title ?? loadedAttempt.setId,
+            tasks: loadedAttempt.tasks
+        })
+
+        setServerAttempt(loadedAttempt)
+        setResult(loadedResult)
+
+        dispatch({ type: "reset" })
+
+        for (const answer of loadedAttempt.answers) {
+            dispatch({ type: "answerChanged", answer })
+        }
+
+        if (loadedResult !== null) {
+            dispatch({ type: "submitted" })
+        }
+
+        setCurrentIndex(0)
+        setIsReviewOpen(false)
+        setAnswerSaveState({ status: "idle" })
+        setClearError("")
+        setSubmitError("")
+    }
+
+    async function connect(nextConnection: ApiConnection) {
+        if (isConnecting) return
+
+        setIsConnecting(true)
+        setConnectionError("")
+
+        try {
+            const catalog = await getAvailableSets(nextConnection)
+
+            let restoredAttempt: Attempt | null = null
+            let restoredResult: AttemptResult | null = null
+
+            if (catalog.currentAttemptId !== null) {
+                restoredAttempt = await getAttempt(
+                    catalog.currentAttemptId,
+                    nextConnection
                 )
 
-                let activeAttempt: Attempt
-
-                if (savedAttemptId === null) {
-                    activeAttempt = await createAttempt(loadedSet.id)
-
-                    localStorage.setItem(
-                        ATTEMPT_STORAGE_KEY,
-                        activeAttempt.id
-                    )
-                } else {
-                    try {
-                        activeAttempt = await getAttempt(savedAttemptId)
-                    } catch {
-                        throw new Error(
-                            "Не удалось восстановить сохранённую попытку. Повторите запрос или начните новую попытку."
-                        )
-                    }
-                }
-
-                let restoredResult: AttemptResult | null = null
-
-                if (activeAttempt.status === "submitted") {
-                    restoredResult = await getResult(activeAttempt.id)
-                }
-
-                if (!cancelled) {
-                    setRestoreNotice(
-                        savedAttemptId === null
-                            ? "Сохранённой попытки не было. Создана новая."
-                            : ""
-                    )
-                    setTrainingSet(loadedSet)
-                    setServerAttempt(activeAttempt)
-
-                    for (const answer of activeAttempt.answers) {
-                        dispatch({ type: "answerChanged", answer })
-                    }
-
-                    if (restoredResult !== null) {
-                        setResult(restoredResult)
-                        dispatch({ type: "submitted" })
-                    }
-                }
-            } catch (error) {
-                if (!cancelled) {
-                    setStartError(
-                        error instanceof Error
-                            ? error.message
-                            : "Не удалось загрузить модуль"
+                if (restoredAttempt.status === "submitted") {
+                    restoredResult = await getResult(
+                        restoredAttempt.id,
+                        nextConnection
                     )
                 }
             }
+
+            setAvailableSets(catalog.sets)
+            setConnection(nextConnection)
+
+            if (restoredAttempt !== null) {
+                openAttempt(
+                    restoredAttempt,
+                    catalog.sets,
+                    restoredResult
+                )
+            }
+        } catch (error) {
+            setConnectionError(
+                error instanceof Error
+                    ? error.message
+                    : "Не удалось подключиться к серверу"
+            )
+        } finally {
+            setIsConnecting(false)
         }
+    }
 
-        void startAttempt()
+    async function selectModule(setId: string) {
+        if (connection === null || isStarting) return
 
-        return () => {
-            cancelled = true
+        setIsStarting(true)
+        setConnectionError("")
+
+        try {
+            const createdAttempt = await createAttempt(
+                setId,
+                connection
+            )
+
+            openAttempt(createdAttempt, availableSets, null)
+        } catch (error) {
+            setConnectionError(
+                error instanceof Error
+                    ? error.message
+                    : "Не удалось начать попытку"
+            )
+        } finally {
+            setIsStarting(false)
         }
-    }, [])
+    }
 
-    if (startError !== null) {
+    function changeServer() {
+        setConnection(null)
+        setAvailableSets([])
+        setTrainingSet(null)
+        setServerAttempt(null)
+        setResult(null)
+
+        setConnectionError("")
+        setSubmitError("")
+        setClearError("")
+        setAnswerSaveState({ status: "idle" })
+
+        setCurrentIndex(0)
+        setIsReviewOpen(false)
+        dispatch({ type: "reset" })
+    }
+
+
+    if (connection === null) {
         return (
-            <main>
-                <h1>Ошибка загрузки</h1>
-                <p>{startError}</p>
-
-                <button onClick={() => window.location.reload()}>
-                    Повторить
-                </button>
-
-                <button
-                    onClick={() => {
-                        localStorage.removeItem(ATTEMPT_STORAGE_KEY)
-                        window.location.reload()
-                    }}
-                >
-                    Начать новую попытку
-                </button>
-            </main>
+            <ConnectionScreen
+                onConnect={connect}
+                isConnecting={isConnecting}
+                error={connectionError}
+            />
         )
     }
 
-    if (trainingSet === null) {
+    if (trainingSet === null || serverAttempt === null) {
         return (
-            <main>
-                <p>Загрузка модуля...</p>
-            </main>
+            <ModuleList
+                sets={availableSets}
+                onSelect={selectModule}
+                onChangeServer={changeServer}
+                isStarting={isStarting}
+                error={connectionError}
+            />
         )
     }
 
@@ -170,7 +214,7 @@ export default function App() {
     }
 
     async function saveCurrentAnswer() {
-        if (serverAttempt === null || currentAnswer === undefined) return
+        if (connection === null || serverAttempt === null || currentAnswer === undefined) return
         if (answerSaveState.status === "saving") return
         if (!isAnswerFilled(currentAnswer)) return
 
@@ -182,7 +226,8 @@ export default function App() {
         try {
             const confirmedAttempt = await saveAnswerRequest(
                 serverAttempt.id,
-                answerToSave
+                answerToSave,
+                connection
             )
 
             setServerAttempt(confirmedAttempt)
@@ -199,7 +244,7 @@ export default function App() {
     }
 
     async function clearAnswers(taskId: string) {
-        if (serverAttempt === null || isClearing) return
+        if (connection === null || serverAttempt === null || isClearing) return
 
         setIsClearing(true)
         setClearError("")
@@ -207,7 +252,8 @@ export default function App() {
         try {
             const confirmedAttempt = await clearAnswerRequest(
                 serverAttempt.id,
-                taskId
+                taskId,
+                connection
             )
 
             setServerAttempt(confirmedAttempt)
@@ -224,7 +270,7 @@ export default function App() {
     }
 
     async function finishAttempt() {
-        if (serverAttempt === null || isSubmitting) return
+        if (connection === null || serverAttempt === null || isSubmitting) return
 
         if (unfilledTasks.length > 0) {
             const numbers = unfilledTasks
@@ -242,7 +288,7 @@ export default function App() {
         setSubmitError("")
 
         try {
-            const serverResult = await submitAttempt(serverAttempt.id)
+            const serverResult = await submitAttempt(serverAttempt.id, connection)
 
             setResult(serverResult)
             dispatch({ type: "submitted" })
@@ -257,14 +303,13 @@ export default function App() {
     }
 
     async function startNewAttempt() {
-        if (isSubmitting) return
+        if (connection === null || isSubmitting) return
 
         setIsSubmitting(true)
         setSubmitError("")
 
         try {
-            const createdAttempt = await createAttempt(currentSet.id)
-            localStorage.setItem(ATTEMPT_STORAGE_KEY, createdAttempt.id)
+            const createdAttempt = await createAttempt(currentSet.id, connection)
 
             setServerAttempt(createdAttempt)
             setResult(null)
@@ -356,7 +401,6 @@ export default function App() {
     return (
         <main>
             <h1>{currentSet.title} - {currentSet.tasks.length} заданий</h1>
-            {restoreNotice !== "" && <p>{restoreNotice}</p>}
             <TaskList tasks={currentSet.tasks} onSelect={selectTask} />
             <TaskCard task={currentTask}
                 answer={currentAnswer}
@@ -391,11 +435,6 @@ export default function App() {
                 answerSaveState.taskId === currentTask.id && (
                     <p>Ошибка сохранения: {answerSaveState.message}</p>
                 )}
-            {startError !== null ? (
-                <p>Ошибка создания попытки: {startError}</p>
-            ) : serverAttempt === null ? (
-                <p>Создание попытки на сервере...</p>
-            ) : null}
 
             <section>
                 <p>Заполнено: {progress.filled} из {progress.total}</p>

@@ -45,6 +45,7 @@ export type Answer = ChoiceAnswer | TextAnswer;
 export type Attempt = {
     id: string
     setId: string
+    tasks: Task[]
     status: "in-progress" | "submitted"
     answers: Answer[]
 }
@@ -70,6 +71,12 @@ export type SetSummary = {
     title: string
     taskCount: number
 }
+
+export type AvailableSets = {
+    sets: SetSummary[]
+    currentAttemptId: string | null
+}
+
 
 export function findTask(set: TrainingSet, id: string): Task | undefined {
     return set.tasks.find(task => task.id === id);
