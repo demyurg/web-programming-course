@@ -395,9 +395,7 @@ export default function App() {
                 <p>Ошибка создания попытки: {startError}</p>
             ) : serverAttempt === null ? (
                 <p>Создание попытки на сервере...</p>
-            ) : (
-                <p>Серверная попытка: {serverAttempt.id}</p>
-            )}
+            ) : null}
 
             <section>
                 <p>Заполнено: {progress.filled} из {progress.total}</p>
