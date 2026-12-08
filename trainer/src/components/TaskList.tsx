@@ -1,5 +1,5 @@
-import type { Task, Answer } from "./domain";
-import { isAnswerFilled } from "./attemptRules";
+import type { Task, Answer } from "../model/domain";
+import { isAnswerFilled } from "../model/attemptRules";
 
 type TaskListProps = {
   tasks: Task[];

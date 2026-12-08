@@ -4,8 +4,8 @@ export type SingleChoiceTask = {
   kind: "single-choice";
   topic: string;
   text: string;
-  options: string[];
-  code?: string; 
+  options: { id: string; label: string }[];   
+  code?: string;
 };
 
 export type ShortTextTask = {
@@ -76,4 +76,32 @@ export function calculateProgress(set: TrainingSet, answers: Answer[]): { filled
   return { filled, total };
 }
 
+// Типы для API L5
+export type ApiSet = {
+  id: string;
+  title: string;
+  taskCount: number;
+};
 
+export type ApiAttempt = {
+  id: string;
+  setId: string;
+  status: "in-progress" | "submitted";
+  answers: Answer[];
+};
+
+export type ApiResult = {
+  attemptId: string;
+  status: "graded" | "pending-review";
+  score: number | null;
+  maxScore: number;
+  items: ResultItem[];
+};
+
+export type ResultItem = {
+  taskId: string;
+  status: "correct" | "incorrect" | "unanswered" | "pending-review";
+  score: number | null;
+  maxScore: number;
+  feedback?: string;
+};

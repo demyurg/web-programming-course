@@ -1,238 +1,239 @@
-import { useReducer } from "react";
-import type { TrainingSet, Answer } from "./domain";
-import { TaskList } from "./TaskList";
-import { TaskCard } from "./TaskCard";
-import { setAnswer, clearAnswer, trySubmit, isAnswerFilled } from "./attemptRules";
+import { useState, useEffect } from "react";
+import type { TrainingSet, Answer, ApiAttempt, ApiResult } from "./model/domain";
+import { TaskList } from "./components/TaskList";
+import { TaskCard } from "./components/TaskCard";
+import { AttemptReview } from "./components/AttemptReview";
+import {
+  getSet,
+  createAttempt,
+  getAttempt,
+  saveAnswer,
+  deleteAnswer,
+  submitAttempt,
+  getResult,
+} from "./api/trainerApi";
 
-const mainSet: TrainingSet = {
-  id: "set-1",
-  title: "Основы TypeScript и React",
-  tasks: [
-    {
-      id: "ts-1",
-      kind: "single-choice",
-      topic: "TypeScript",
-      text: "Какой тип описывает значение, которое может быть строкой или числом?",
-      options: ["string | number", "string & number", "any"],
-    },
-    {
-      id: "react-1",
-      kind: "short-text",
-      topic: "React",
-      text: "Напишите название хука для хранения состояния.",
-      code: "const [count, setCount] = useState(0);",
-    },
-  ],
+const SET_ID = "web-basics";
+
+type RequestState = {
+  status: "idle" | "loading" | "error";
+  message: string | null;
 };
-
-type AttemptStatus = "in-progress" | "submitted";
-
-type AttemptState = {
-  answers: Answer[];
-  status: AttemptStatus;
-  currentIndex: number;
-  showReview: boolean;
-};
-
-type AttemptAction =
-  | { type: "SET_ANSWER"; payload: Answer }
-  | { type: "CLEAR_ANSWER"; payload: string }
-  | { type: "NEXT" }
-  | { type: "PREV" }
-  | { type: "JUMP"; payload: number }
-  | { type: "TOGGLE_REVIEW" }
-  | { type: "SUBMIT" }
-  | { type: "RESTART" };
-
-function attemptReducer(state: AttemptState, action: AttemptAction): AttemptState {
-  // ЗАЩИТА: Если попытка завершена, игнорируем всё, кроме RESTART
-  if (state.status === "submitted" && action.type !== "RESTART") {
-    return state;
-  }
-
-  switch (action.type) {
-    case "SET_ANSWER":
-      return { ...state, answers: setAnswer(state.answers, action.payload) };
-    case "CLEAR_ANSWER":
-      return { ...state, answers: clearAnswer(state.answers, action.payload) };
-    case "NEXT":
-      return { ...state, currentIndex: Math.min(state.currentIndex + 1, mainSet.tasks.length - 1) };
-    case "PREV":
-      return { ...state, currentIndex: Math.max(state.currentIndex - 1, 0) };
-    case "JUMP":
-      return { ...state, currentIndex: Math.max(0, Math.min(action.payload, mainSet.tasks.length - 1)) };
-    case "TOGGLE_REVIEW":
-      return { ...state, showReview: !state.showReview };
-    case "SUBMIT":
-      return { ...state, status: "submitted", showReview: false };
-    case "RESTART":
-      return { answers: [], status: "in-progress", currentIndex: 0, showReview: false };
-    default:
-      return state;
-  }
-}
 
 export default function App() {
-  const [state, dispatch] = useReducer(attemptReducer, {
-    answers: [],
-    status: "in-progress",
-    currentIndex: 0,
-    showReview: false,
-  });
+  const [trainingSet, setTrainingSet] = useState<TrainingSet | null>(null);
+  const [attempt, setAttempt] = useState<ApiAttempt | null>(null);
+  const [result, setResult] = useState<ApiResult | null>(null);
+  const [currentIndex, setCurrentIndex] = useState(0);
+  const [showReview, setShowReview] = useState(false);
 
-  const currentTask = mainSet.tasks[state.currentIndex];
-  const totalCount = mainSet.tasks.length;
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [saveError, setSaveError] = useState<string | null>(null);
+  const [isSaving, setIsSaving] = useState(false);
+  const [isSubmitting, setIsSubmitting] = useState(false);
 
-  const filledCount = mainSet.tasks.filter((task) => {
-    const answer = state.answers.find((a) => a.taskId === task.id);
-    return isAnswerFilled(answer);
-  }).length;
+  // Загрузка модуля при старте
+  useEffect(() => {
+    loadTrainingSet();
+  }, []);
 
-  const handleSubmitClick = () => {
-    const result = trySubmit(mainSet.tasks, state.answers);
-    if (!result.ok) {
-      const ids = result.missingIds.join(", ");
-      const confirmed = window.confirm(`Не все задания заполнены. Пропущены: ${ids}. Всё равно завершить?`);
-      if (!confirmed) return;
+  // Восстановление попытки из localStorage
+  useEffect(() => {
+    const savedId = localStorage.getItem("attemptId");
+    if (savedId) {
+      restoreAttempt(savedId);
     }
-    dispatch({ type: "SUBMIT" });
-  };
+  }, []);
 
-  // ЭКРАН 1: Попытка завершена
-  if (state.status === "submitted") {
-    return (
-      <main style={{ maxWidth: "800px", margin: "40px auto", padding: "0 20px", fontFamily: "sans-serif" }}>
-        <h1>{mainSet.title}</h1>
-        <section style={{ background: "#f9f9f9", padding: "20px", borderRadius: "8px" }}>
-          <h2>Попытка завершена</h2>
-          <p>Ваши ответы:</p>
-          <ul style={{ lineHeight: "1.8" }}>
-            {mainSet.tasks.map((task) => {
-              const answer = state.answers.find((a) => a.taskId === task.id);
-              return (
-                <li key={task.id}>
-                  <strong>{task.topic}:</strong> {task.text}<br />
-                  <em>Ответ: </em>
-                  {answer
-                    ? answer.kind === "single-choice"
-                      ? answer.optionId
-                      : answer.text || "(пусто)"
-                    : "(не отвечено)"}
-                </li>
-              );
-            })}
-          </ul>
-          <button
-            onClick={() => dispatch({ type: "RESTART" })}
-            style={{ marginTop: "20px", padding: "10px 20px", cursor: "pointer" }}
-          >
-            Новая попытка
-          </button>
-        </section>
-      </main>
-    );
+  async function loadTrainingSet() {
+    try {
+      const set = await getSet(SET_ID);
+      setTrainingSet(set);
+      setLoadError(null);
+    } catch (error) {
+      setLoadError(error instanceof Error ? error.message : "Ошибка загрузки модуля");
+    }
   }
 
-  // ЭКРАН 2: Экран обзора (ДО завершения)
-  if (state.showReview) {
-    return (
-      <main style={{ maxWidth: "800px", margin: "40px auto", padding: "0 20px", fontFamily: "sans-serif" }}>
-        <h1>Обзор ответов перед завершением</h1>
-        <p style={{ color: "#666", marginBottom: "20px" }}>Прогресс: {filledCount} из {totalCount}</p>
-        
-        <section style={{ background: "#fff", padding: "20px", borderRadius: "8px", border: "1px solid #ccc" }}>
-          {mainSet.tasks.map((task) => {
-            const answer = state.answers.find((a) => a.taskId === task.id);
-            const isFilled = isAnswerFilled(answer);
-            
-            return (
-              <div key={task.id} style={{ marginBottom: "20px", paddingBottom: "20px", borderBottom: "1px solid #eee" }}>
-                <h3>{isFilled ? "✅" : "⚠️"} {task.topic}</h3>
-                <p>{task.text}</p>
-                <div style={{ background: "#f4f4f4", padding: "10px", borderRadius: "4px", marginBottom: "10px" }}>
-                  <strong>Ваш ответ: </strong>
-                  {answer
-                    ? answer.kind === "single-choice"
-                      ? answer.optionId
-                      : answer.text || "(пусто)"
-                    : "(не отвечено)"}
-                </div>
-                <button
-                  onClick={() => dispatch({ type: "CLEAR_ANSWER", payload: task.id })}
-                  style={{ padding: "8px 16px", cursor: "pointer", color: "#d32f2f", background: "#fff", border: "1px solid #d32f2f", borderRadius: "4px" }}
-                >
-                  Очистить ответ
-                </button>
-              </div>
-            );
-          })}
-        </section>
+  async function restoreAttempt(attemptId: string) {
+    try {
+      const restored = await getAttempt(attemptId);
+      setAttempt(restored);
+      if (restored.status === "submitted") {
+        const res = await getResult(attemptId);
+        setResult(res);
+      }
+    } catch (error) {
+      localStorage.removeItem("attemptId");
+    }
+  }
 
-        <div style={{ marginTop: "20px", display: "flex", gap: "10px" }}>
-          <button onClick={() => dispatch({ type: "TOGGLE_REVIEW" })} style={{ padding: "10px 20px", cursor: "pointer" }}>
-            ← Вернуться к заданиям
-          </button>
-          <button onClick={handleSubmitClick} style={{ padding: "10px 20px", marginLeft: "auto", cursor: "pointer", background: "#4caf50", color: "white", border: "none" }}>
-            Подтвердить и завершить
-          </button>
+  async function handleStartAttempt() {
+    if (!trainingSet) return;
+    try {
+      const newAttempt = await createAttempt(trainingSet.id);
+      setAttempt(newAttempt);
+      localStorage.setItem("attemptId", newAttempt.id);
+    } catch (error) {
+      setLoadError(error instanceof Error ? error.message : "Ошибка создания попытки");
+    }
+  }
+
+  async function handleAnswerChange(answer: Answer) {
+    if (!attempt) return;
+    setIsSaving(true);
+    setSaveError(null);
+    try {
+      const updated = await saveAnswer(attempt.id, answer.taskId, answer);
+      setAttempt(updated);
+    } catch (error) {
+      setSaveError(error instanceof Error ? error.message : "Ошибка сохранения");
+    } finally {
+      setIsSaving(false);
+    }
+  }
+
+  async function handleClearAnswer(taskId: string) {
+    if (!attempt) return;
+    setIsSaving(true);
+    setSaveError(null);
+    try {
+      const updated = await deleteAnswer(attempt.id, taskId);
+      setAttempt(updated);
+    } catch (error) {
+      setSaveError(error instanceof Error ? error.message : "Ошибка очистки");
+    } finally {
+      setIsSaving(false);
+    }
+  }
+
+  async function handleSubmit() {
+    if (!attempt) return;
+    setIsSubmitting(true);
+    try {
+      const res = await submitAttempt(attempt.id);
+      setResult(res);
+      setAttempt({ ...attempt, status: "submitted" });
+    } catch (error) {
+      setLoadError(error instanceof Error ? error.message : "Ошибка завершения");
+    } finally {
+      setIsSubmitting(false);
+    }
+  }
+
+  function handleNewAttempt() {
+    localStorage.removeItem("attemptId");
+    setAttempt(null);
+    setResult(null);
+    setCurrentIndex(0);
+    setShowReview(false);
+    setLoadError(null);
+    setSaveError(null);
+  }
+
+  // Экран ошибки загрузки
+  if (loadError && !trainingSet) {
+    return (
+      <main style={{ maxWidth: "800px", margin: "40px auto", padding: "0 20px" }}>
+        <h1>Ошибка</h1>
+        <div style={{ padding: "20px", background: "#ffebee", border: "1px solid #d32f2f", borderRadius: "8px" }}>
+          <p>{loadError}</p>
+          <button onClick={loadTrainingSet} style={{ padding: "10px 20px", cursor: "pointer" }}>Повторить</button>
         </div>
       </main>
     );
   }
 
-  // ЭКРАН 3: Обычное прохождение
-  return (
-    <main style={{ maxWidth: "800px", margin: "40px auto", padding: "0 20px", fontFamily: "sans-serif" }}>
-      <h1>{mainSet.title}</h1>
-      <p style={{ color: "#666", marginBottom: "20px" }}>Прогресс: {filledCount} из {totalCount}</p>
+  // Экран загрузки
+  if (!trainingSet) {
+    return <main style={{ maxWidth: "800px", margin: "40px auto", padding: "0 20px" }}><h1>Загрузка модуля...</h1></main>;
+  }
 
+  // Экран старта (нет попытки)
+  if (!attempt) {
+    return (
+      <main style={{ maxWidth: "800px", margin: "40px auto", padding: "0 20px" }}>
+        <h1>{trainingSet.title}</h1>
+        <p>Всего заданий: {trainingSet.tasks.length}</p>
+        <button onClick={handleStartAttempt} style={{ padding: "15px 30px", fontSize: "18px", cursor: "pointer" }}>
+          Начать попытку
+        </button>
+      </main>
+    );
+  }
+
+  // Экран результата (попытка завершена)
+  if (attempt.status === "submitted" && result) {
+    return (
+      <main style={{ maxWidth: "800px", margin: "40px auto", padding: "0 20px" }}>
+        <h1>{trainingSet.title}</h1>
+        <h2>Попытка завершена</h2>
+        
+        <div style={{ padding: "20px", background: "#e3f2fd", borderRadius: "8px", marginBottom: "20px" }}>
+          <p><strong>Статус:</strong> {result.status === "graded" ? "Оценено" : "Ожидает проверки"}</p>
+          <p><strong>Балл:</strong> {result.score !== null ? `${result.score} / ${result.maxScore}` : "Ожидает проверки"}</p>
+        </div>
+        
+        <AttemptReview tasks={trainingSet.tasks} answers={attempt.answers} result={result} isSubmitted={true} />
+        
+        <button onClick={handleNewAttempt} style={{ marginTop: "20px", padding: "10px 20px", cursor: "pointer" }}>
+          Новая попытка
+        </button>
+      </main>
+    );
+  }
+
+  // Основной экран прохождения
+  const currentTask = trainingSet.tasks[currentIndex];
+  const currentAnswer = attempt.answers.find((a) => a.taskId === currentTask?.id);
+
+  return (
+    <main style={{ maxWidth: "800px", margin: "40px auto", padding: "0 20px" }}>
+      <h1>{trainingSet.title}</h1>
+      
       <div style={{ display: "grid", gridTemplateColumns: "1fr 2fr", gap: "30px" }}>
         <aside>
           <h2>Список заданий</h2>
           <TaskList
-            tasks={mainSet.tasks}
-            currentIndex={state.currentIndex}
-            onSelect={(index) => dispatch({ type: "JUMP", payload: index })}
-            answers={state.answers}
+            tasks={trainingSet.tasks}
+            currentIndex={currentIndex}
+            onSelect={setCurrentIndex}
+            answers={attempt.answers}
           />
         </aside>
 
         <section>
-          <h2>Задание {state.currentIndex + 1} из {totalCount}</h2>
+          <h2>Задание {currentIndex + 1} из {trainingSet.tasks.length}</h2>
+          
           {currentTask && (
             <TaskCard
               task={currentTask}
-              answer={state.answers.find((a) => a.taskId === currentTask.id)}
-              onAnswerChange={(answer) => dispatch({ type: "SET_ANSWER", payload: answer })}
-              onClearAnswer={() => dispatch({ type: "CLEAR_ANSWER", payload: currentTask.id })}
+              answer={currentAnswer}
+              onAnswerChange={handleAnswerChange}
+              onClearAnswer={() => handleClearAnswer(currentTask.id)}
+              disabled={false}
+              isSaving={isSaving}
+              error={saveError}
+              onRetry={() => currentAnswer && handleAnswerChange(currentAnswer)}
             />
           )}
 
           <div style={{ marginTop: "20px", display: "flex", gap: "10px" }}>
-            <button
-              onClick={() => dispatch({ type: "PREV" })}
-              disabled={state.currentIndex === 0}
-              style={{ padding: "10px 20px", cursor: "pointer" }}
-            >
-              Назад
-            </button>
-            <button
-              onClick={() => dispatch({ type: "NEXT" })}
-              disabled={state.currentIndex === totalCount - 1}
-              style={{ padding: "10px 20px", cursor: "pointer" }}
-            >
-              Далее
-            </button>
-            <button
-              onClick={() => dispatch({ type: "TOGGLE_REVIEW" })}
-              style={{ padding: "10px 20px", marginLeft: "auto", cursor: "pointer" }}
-            >
-              Обзор и завершение
+            <button onClick={() => setCurrentIndex(Math.max(0, currentIndex - 1))} disabled={currentIndex === 0} style={{ padding: "10px 20px", cursor: "pointer" }}>Назад</button>
+            <button onClick={() => setCurrentIndex(Math.min(trainingSet.tasks.length - 1, currentIndex + 1))} disabled={currentIndex === trainingSet.tasks.length - 1} style={{ padding: "10px 20px", cursor: "pointer" }}>Далее</button>
+            <button onClick={() => setShowReview(!showReview)} style={{ padding: "10px 20px", marginLeft: "auto", cursor: "pointer" }}>{showReview ? "К заданиям" : "Обзор"}</button>
+            <button onClick={handleSubmit} disabled={isSubmitting} style={{ padding: "10px 20px", cursor: "pointer", background: "#4caf50", color: "white", border: "none" }}>
+              {isSubmitting ? "Завершение..." : "Завершить"}
             </button>
           </div>
         </section>
       </div>
+
+      {showReview && (
+        <div style={{ marginTop: "30px" }}>
+          <AttemptReview tasks={trainingSet.tasks} answers={attempt.answers} result={null} isSubmitted={false} />
+        </div>
+      )}
     </main>
   );
 }
-
