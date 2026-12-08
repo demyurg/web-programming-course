@@ -1,9 +1,35 @@
-import { TrainingSet, Answer, ServerAttempt, AttemptResult } from "../domain";
+import {
+  Answer,
+  ServerAttempt,
+  AttemptResult,
+  AvailableSetsResponse,
+} from "../domain";
 
-const API_BASE = "http://localhost:3001/api";
+export interface ApiConfig {
+  baseUrl: string;
+  accessCode: string;
+}
 
-async function request<T>(path: string, options?: RequestInit, simulateFail = false): Promise<T> {
+export class ApiError extends Error {
+  status: number;
+  code?: string;
+
+  constructor(message: string, status: number, code?: string) {
+    super(message);
+    this.status = status;
+    this.code = code;
+  }
+}
+
+async function request<T>(
+  config: ApiConfig,
+  path: string,
+  options?: RequestInit,
+  simulateFail = false
+): Promise<T> {
+  const cleanBaseUrl = config.baseUrl.replace(/\/+$/, "");
   const headers: Record<string, string> = {
+    "X-Access-Code": config.accessCode,
     ...(options?.headers as Record<string, string>),
   };
 
@@ -15,49 +41,59 @@ async function request<T>(path: string, options?: RequestInit, simulateFail = fa
     headers["X-Demo-Fail"] = "1";
   }
 
-  const response = await fetch(`${API_BASE}${path}`, {
+  const response = await fetch(`${cleanBaseUrl}/api${path}`, {
     ...options,
     headers,
   });
 
   if (!response.ok) {
     let errorDetails = `Ошибка сервера (HTTP ${response.status})`;
+    let errorCode: string | undefined;
+
     try {
       const errBody = await response.json();
-      if (errBody && typeof errBody.error === "string") {
+      if (errBody?.error && typeof errBody.error === "object") {
+        errorCode = errBody.error.code;
+        if (typeof errBody.error.message === "string") {
+          errorDetails = `${errorDetails}: ${errBody.error.message}`;
+        }
+      } else if (typeof errBody?.error === "string") {
         errorDetails = `${errorDetails}: ${errBody.error}`;
       }
     } catch {
-      
+
     }
-    throw new Error(errorDetails);
+
+    throw new ApiError(errorDetails, response.status, errorCode);
   }
 
   return response.json() as Promise<T>;
 }
 
 export const trainerApi = {
-  getSets(): Promise<{ id: string; title: string }[]> {
-    return request("/sets");
+  getAvailableSets(config: ApiConfig): Promise<AvailableSetsResponse> {
+    return request(config, "/available-sets");
   },
 
-  getSetById(setId: string): Promise<TrainingSet> {
-    return request(`/sets/${setId}`);
-  },
-
-  createAttempt(setId: string): Promise<ServerAttempt> {
-    return request("/attempts", {
+  createAttempt(config: ApiConfig, setId: string): Promise<ServerAttempt> {
+    return request(config, "/attempts", {
       method: "POST",
       body: JSON.stringify({ setId }),
     });
   },
 
-  getAttempt(attemptId: string): Promise<ServerAttempt> {
-    return request(`/attempts/${attemptId}`);
+  getAttempt(config: ApiConfig, attemptId: string): Promise<ServerAttempt> {
+    return request(config, `/attempts/${attemptId}`);
   },
 
-  saveAnswer(attemptId: string, answer: Answer, simulateFail = false): Promise<ServerAttempt> {
+  saveAnswer(
+    config: ApiConfig,
+    attemptId: string,
+    answer: Answer,
+    simulateFail = false
+  ): Promise<ServerAttempt> {
     return request(
+      config,
       `/attempts/${attemptId}/answers/${answer.taskId}`,
       {
         method: "PUT",
@@ -67,8 +103,14 @@ export const trainerApi = {
     );
   },
 
-  deleteAnswer(attemptId: string, taskId: string, simulateFail = false): Promise<ServerAttempt> {
+  deleteAnswer(
+    config: ApiConfig,
+    attemptId: string,
+    taskId: string,
+    simulateFail = false
+  ): Promise<ServerAttempt> {
     return request(
+      config,
       `/attempts/${attemptId}/answers/${taskId}`,
       {
         method: "DELETE",
@@ -77,8 +119,13 @@ export const trainerApi = {
     );
   },
 
-  submitAttempt(attemptId: string, simulateFail = false): Promise<ServerAttempt> {
+  submitAttempt(
+    config: ApiConfig,
+    attemptId: string,
+    simulateFail = false
+  ): Promise<AttemptResult> {
     return request(
+      config,
       `/attempts/${attemptId}/submit`,
       {
         method: "POST",
@@ -88,7 +135,7 @@ export const trainerApi = {
     );
   },
 
-  getResult(attemptId: string): Promise<AttemptResult> {
-    return request(`/attempts/${attemptId}/result`);
+  getResult(config: ApiConfig, attemptId: string): Promise<AttemptResult> {
+    return request(config, `/attempts/${attemptId}/result`);
   },
 };

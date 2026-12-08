@@ -149,21 +149,34 @@ export type RequestState =
 export interface ServerAttempt {
   id: string;
   setId: string;
-  status: 'in-progress' | 'submitted' | 'pending-review';
+  status: 'in-progress' | 'submitted';
+  tasks: Task[];
   answers: Answer[];
 }
 
 export interface TaskEvaluation {
   taskId: string;
-  status: 'correct' | 'incorrect' | 'pending-review';
+  status: 'correct' | 'incorrect' | 'unanswered' | 'pending-review';
+  score: number | null;
+  maxScore: number;
   feedback?: string;
 }
 
 export interface AttemptResult {
   attemptId: string;
-  status: 'submitted' | 'pending-review';
+  status: 'graded' | 'pending-review';
   score: number | null;
   maxScore: number;
   items?: TaskEvaluation[];
 }
 
+export interface AvailableSetSummary {
+  id: string;
+  title: string;
+  taskCount: number;
+}
+
+export interface AvailableSetsResponse {
+  sets: AvailableSetSummary[];
+  currentAttemptId: string | null;
+}
