@@ -4,7 +4,7 @@ export type SingleChoiceTask = {
   kind: "single-choice";
   topic: string;
   text: string;
-  options: { id: string; label: string }[];   
+  options: { id: string; label: string }[];
   code?: string;
 };
 
@@ -15,7 +15,6 @@ export type ShortTextTask = {
   text: string;
   code?: string;
 };
-
 
 export type Task = SingleChoiceTask | ShortTextTask;
 
@@ -34,13 +33,12 @@ export type TextAnswer = {
 
 export type Answer = ChoiceAnswer | TextAnswer;
 
-//тип для набора
+// тип для набора
 export type TrainingSet = {
   id: string;
   title: string;
   tasks: Task[];
 };
-
 
 // поиск задания
 export function findTaskById(set: TrainingSet, id: string): Task | undefined {
@@ -58,17 +56,12 @@ export function calculateProgress(set: TrainingSet, answers: Answer[]): { filled
   const total = set.tasks.length;
   
   const filled = set.tasks.filter((task) => {
-    // ищем ответ
     const answer = answers.find((a) => a.taskId === task.id);
-    
-    // если ответа нет задание не заполнено
     if (!answer) return false;
 
-    // если задание текстовое проверяем что на пробелы
     if (task.kind === "short-text" && answer.kind === "short-text") {
       return answer.text.trim() !== ""; 
     }
-    
     
     return true;
   }).length;
@@ -76,11 +69,17 @@ export function calculateProgress(set: TrainingSet, answers: Answer[]): { filled
   return { filled, total };
 }
 
-// Типы для API L5
+
+
 export type ApiSet = {
   id: string;
   title: string;
   taskCount: number;
+};
+
+export type AvailableSetsResponse = {
+  sets: ApiSet[];
+  currentAttemptId: string | null;
 };
 
 export type ApiAttempt = {
@@ -88,6 +87,7 @@ export type ApiAttempt = {
   setId: string;
   status: "in-progress" | "submitted";
   answers: Answer[];
+  tasks?: Task[];  
 };
 
 export type ApiResult = {

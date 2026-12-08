@@ -1,10 +1,12 @@
 import { useState, useEffect } from "react";
-import type { TrainingSet, Answer, ApiAttempt, ApiResult } from "./model/domain";
+import type { TrainingSet, Answer, ApiAttempt, ApiResult, ApiSet } from "./model/domain";
+import { ConnectionScreen } from "./components/ConnectionScreen";
+import { ModuleList } from "./components/ModuleList";
 import { TaskList } from "./components/TaskList";
 import { TaskCard } from "./components/TaskCard";
 import { AttemptReview } from "./components/AttemptReview";
 import {
-  getSet,
+  getAvailableSets,
   createAttempt,
   getAttempt,
   saveAnswer,
@@ -13,183 +15,264 @@ import {
   getResult,
 } from "./api/trainerApi";
 
-const SET_ID = "web-basics";
+type AppScreen = "connection" | "modules" | "attempt" | "result";
 
-type RequestState = {
-  status: "idle" | "loading" | "error";
-  message: string | null;
+type SavedConnection = {
+  apiBase: string;
+  accessCode: string;
+  attemptId: string | null;
 };
 
 export default function App() {
+  const [screen, setScreen] = useState<AppScreen>("connection");
+  const [connection, setConnection] = useState<SavedConnection | null>(null);
+  const [sets, setSets] = useState<ApiSet[]>([]);
   const [trainingSet, setTrainingSet] = useState<TrainingSet | null>(null);
   const [attempt, setAttempt] = useState<ApiAttempt | null>(null);
   const [result, setResult] = useState<ApiResult | null>(null);
   const [currentIndex, setCurrentIndex] = useState(0);
   const [showReview, setShowReview] = useState(false);
 
-  const [loadError, setLoadError] = useState<string | null>(null);
-  const [saveError, setSaveError] = useState<string | null>(null);
+  const [isConnecting, setIsConnecting] = useState(false);
+  const [isStarting, setIsStarting] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [error, setError] = useState<string | null>(null);
 
-  // Загрузка модуля при старте
+  // Восстановление подключения из localStorage
   useEffect(() => {
-    loadTrainingSet();
-  }, []);
-
-  // Восстановление попытки из localStorage
-  useEffect(() => {
-    const savedId = localStorage.getItem("attemptId");
-    if (savedId) {
-      restoreAttempt(savedId);
-    }
-  }, []);
-
-  async function loadTrainingSet() {
-    try {
-      const set = await getSet(SET_ID);
-      setTrainingSet(set);
-      setLoadError(null);
-    } catch (error) {
-      setLoadError(error instanceof Error ? error.message : "Ошибка загрузки модуля");
-    }
-  }
-
-  async function restoreAttempt(attemptId: string) {
-    try {
-      const restored = await getAttempt(attemptId);
-      setAttempt(restored);
-      if (restored.status === "submitted") {
-        const res = await getResult(attemptId);
-        setResult(res);
+    const saved = localStorage.getItem("connection");
+    if (saved) {
+      try {
+        const parsed: SavedConnection = JSON.parse(saved);
+        if (parsed.apiBase && parsed.accessCode) {
+          setConnection(parsed);
+          if (parsed.attemptId) {
+            restoreAttempt(parsed);
+          } else {
+            loadModules(parsed.apiBase, parsed.accessCode);
+          }
+        }
+      } catch {
+        localStorage.removeItem("connection");
       }
-    } catch (error) {
-      localStorage.removeItem("attemptId");
+    }
+  }, []);
+
+  async function loadModules(apiBase: string, accessCode: string) {
+    setIsConnecting(true);
+    setError(null);
+    try {
+      const response = await getAvailableSets(apiBase, accessCode);
+      setSets(response.sets);
+      setConnection({ apiBase, accessCode, attemptId: response.currentAttemptId });
+      localStorage.setItem("connection", JSON.stringify({ apiBase, accessCode, attemptId: response.currentAttemptId }));
+      setScreen("modules");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Ошибка подключения");
+    } finally {
+      setIsConnecting(false);
     }
   }
 
-  async function handleStartAttempt() {
-    if (!trainingSet) return;
+  async function restoreAttempt(saved: SavedConnection) {
+    setIsConnecting(true);
+    setError(null);
     try {
-      const newAttempt = await createAttempt(trainingSet.id);
+      const restored = await getAttempt(saved.apiBase, saved.accessCode, saved.attemptId!);
+      setAttempt(restored);
+      
+      // Загружаем задания из попытки (сервер возвращает tasks внутри Attempt)
+      if (restored.tasks) {
+        setTrainingSet({
+          id: restored.setId,
+          title: "Восстановленная попытка",
+          tasks: restored.tasks,
+        });
+      }
+      
+      if (restored.status === "submitted") {
+        const res = await getResult(saved.apiBase, saved.accessCode, saved.attemptId!);
+        setResult(res);
+        setScreen("result");
+      } else {
+        setScreen("attempt");
+      }
+    } catch (err) {
+      setError("Не удалось восстановить попытку. Начните новую.");
+      localStorage.removeItem("connection");
+      setConnection(null);
+      setScreen("connection");
+    } finally {
+      setIsConnecting(false);
+    }
+  }
+
+  async function handleStartAttempt(setId: string) {
+    if (!connection) return;
+    setIsStarting(true);
+    setError(null);
+    try {
+      const newAttempt = await createAttempt(connection.apiBase, connection.accessCode, setId);
       setAttempt(newAttempt);
-      localStorage.setItem("attemptId", newAttempt.id);
-    } catch (error) {
-      setLoadError(error instanceof Error ? error.message : "Ошибка создания попытки");
+      
+      // Сервер возвращает tasks внутри Attempt
+      if (newAttempt.tasks) {
+        setTrainingSet({
+          id: newAttempt.setId,
+          title: "Попытка",
+          tasks: newAttempt.tasks,
+        });
+      }
+      
+      const updatedConnection = { ...connection, attemptId: newAttempt.id };
+      setConnection(updatedConnection);
+      localStorage.setItem("connection", JSON.stringify(updatedConnection));
+      setScreen("attempt");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Ошибка создания попытки");
+    } finally {
+      setIsStarting(false);
     }
   }
 
   async function handleAnswerChange(answer: Answer) {
-    if (!attempt) return;
+    if (!attempt || !connection) return;
     setIsSaving(true);
-    setSaveError(null);
+    setError(null);
     try {
-      const updated = await saveAnswer(attempt.id, answer.taskId, answer);
+      const updated = await saveAnswer(
+        connection.apiBase,
+        connection.accessCode,
+        attempt.id,
+        answer.taskId,
+        answer
+      );
       setAttempt(updated);
-    } catch (error) {
-      setSaveError(error instanceof Error ? error.message : "Ошибка сохранения");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Ошибка сохранения");
     } finally {
       setIsSaving(false);
     }
   }
 
   async function handleClearAnswer(taskId: string) {
-    if (!attempt) return;
+    if (!attempt || !connection) return;
     setIsSaving(true);
-    setSaveError(null);
+    setError(null);
     try {
-      const updated = await deleteAnswer(attempt.id, taskId);
+      const updated = await deleteAnswer(
+        connection.apiBase,
+        connection.accessCode,
+        attempt.id,
+        taskId
+      );
       setAttempt(updated);
-    } catch (error) {
-      setSaveError(error instanceof Error ? error.message : "Ошибка очистки");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Ошибка очистки");
     } finally {
       setIsSaving(false);
     }
   }
 
   async function handleSubmit() {
-    if (!attempt) return;
+    if (!attempt || !connection) return;
     setIsSubmitting(true);
+    setError(null);
     try {
-      const res = await submitAttempt(attempt.id);
+      const res = await submitAttempt(connection.apiBase, connection.accessCode, attempt.id);
       setResult(res);
       setAttempt({ ...attempt, status: "submitted" });
-    } catch (error) {
-      setLoadError(error instanceof Error ? error.message : "Ошибка завершения");
+      setScreen("result");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Ошибка завершения");
     } finally {
       setIsSubmitting(false);
     }
   }
 
-  function handleNewAttempt() {
-    localStorage.removeItem("attemptId");
+  function handleDisconnect() {
+    localStorage.removeItem("connection");
+    setConnection(null);
+    setSets([]);
+    setTrainingSet(null);
     setAttempt(null);
     setResult(null);
     setCurrentIndex(0);
     setShowReview(false);
-    setLoadError(null);
-    setSaveError(null);
+    setError(null);
+    setScreen("connection");
   }
 
-  // Экран ошибки загрузки
-  if (loadError && !trainingSet) {
+  // ЭКРАН 1: Подключение
+  if (screen === "connection") {
     return (
-      <main style={{ maxWidth: "800px", margin: "40px auto", padding: "0 20px" }}>
-        <h1>Ошибка</h1>
-        <div style={{ padding: "20px", background: "#ffebee", border: "1px solid #d32f2f", borderRadius: "8px" }}>
-          <p>{loadError}</p>
-          <button onClick={loadTrainingSet} style={{ padding: "10px 20px", cursor: "pointer" }}>Повторить</button>
-        </div>
-      </main>
+      <ConnectionScreen
+        onConnect={loadModules}
+        isConnecting={isConnecting}
+        error={error}
+      />
     );
   }
 
-  // Экран загрузки
-  if (!trainingSet) {
-    return <main style={{ maxWidth: "800px", margin: "40px auto", padding: "0 20px" }}><h1>Загрузка модуля...</h1></main>;
-  }
-
-  // Экран старта (нет попытки)
-  if (!attempt) {
+  // ЭКРАН 2: Список модулей
+  if (screen === "modules") {
     return (
       <main style={{ maxWidth: "800px", margin: "40px auto", padding: "0 20px" }}>
-        <h1>{trainingSet.title}</h1>
-        <p>Всего заданий: {trainingSet.tasks.length}</p>
-        <button onClick={handleStartAttempt} style={{ padding: "15px 30px", fontSize: "18px", cursor: "pointer" }}>
-          Начать попытку
+        <h1>Доступные модули</h1>
+        <button onClick={handleDisconnect} style={{ marginBottom: "20px", padding: "8px 16px", cursor: "pointer" }}>
+          Сменить подключение
         </button>
+        
+        {error && (
+          <div style={{ padding: "10px", background: "#ffebee", border: "1px solid #d32f2f", borderRadius: "4px", color: "#d32f2f", marginBottom: "20px" }}>
+            {error}
+          </div>
+        )}
+        
+        <ModuleList sets={sets} onSelect={handleStartAttempt} isStarting={isStarting} />
       </main>
     );
   }
 
-  // Экран результата (попытка завершена)
-  if (attempt.status === "submitted" && result) {
+  // ЭКРАН 3: Результат (попытка завершена)
+  if (screen === "result" && attempt && result) {
     return (
       <main style={{ maxWidth: "800px", margin: "40px auto", padding: "0 20px" }}>
-        <h1>{trainingSet.title}</h1>
-        <h2>Попытка завершена</h2>
+        <h1>{trainingSet?.title || "Попытка завершена"}</h1>
+        <h2>Результат</h2>
         
         <div style={{ padding: "20px", background: "#e3f2fd", borderRadius: "8px", marginBottom: "20px" }}>
           <p><strong>Статус:</strong> {result.status === "graded" ? "Оценено" : "Ожидает проверки"}</p>
           <p><strong>Балл:</strong> {result.score !== null ? `${result.score} / ${result.maxScore}` : "Ожидает проверки"}</p>
         </div>
         
-        <AttemptReview tasks={trainingSet.tasks} answers={attempt.answers} result={result} isSubmitted={true} />
+        <AttemptReview tasks={trainingSet?.tasks || []} answers={attempt.answers} result={result} isSubmitted={true} />
         
-        <button onClick={handleNewAttempt} style={{ marginTop: "20px", padding: "10px 20px", cursor: "pointer" }}>
-          Новая попытка
+        <button onClick={handleDisconnect} style={{ marginTop: "20px", padding: "10px 20px", cursor: "pointer" }}>
+          Новое подключение
         </button>
       </main>
     );
   }
 
-  // Основной экран прохождения
+  // ЭКРАН 4: Прохождение попытки
+  if (!trainingSet || !attempt) {
+    return <main style={{ maxWidth: "800px", margin: "40px auto", padding: "0 20px" }}><h1>Загрузка...</h1></main>;
+  }
+
   const currentTask = trainingSet.tasks[currentIndex];
   const currentAnswer = attempt.answers.find((a) => a.taskId === currentTask?.id);
 
   return (
     <main style={{ maxWidth: "800px", margin: "40px auto", padding: "0 20px" }}>
       <h1>{trainingSet.title}</h1>
+      
+      {error && (
+        <div style={{ padding: "10px", background: "#ffebee", border: "1px solid #d32f2f", borderRadius: "4px", color: "#d32f2f", marginBottom: "20px" }}>
+          {error}
+        </div>
+      )}
       
       <div style={{ display: "grid", gridTemplateColumns: "1fr 2fr", gap: "30px" }}>
         <aside>
@@ -213,7 +296,7 @@ export default function App() {
               onClearAnswer={() => handleClearAnswer(currentTask.id)}
               disabled={false}
               isSaving={isSaving}
-              error={saveError}
+              error={error}
               onRetry={() => currentAnswer && handleAnswerChange(currentAnswer)}
             />
           )}
