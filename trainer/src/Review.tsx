@@ -7,6 +7,7 @@ type ReviewProps = {
     onRestart?: () => void;
     onBack?: () => void;
     onClear?: (taskId: string) => void
+    isClearing?: boolean
 };
 
 function describeAnswer(task: Task, answer: Answer | undefined): string {
@@ -22,7 +23,7 @@ function describeAnswer(task: Task, answer: Answer | undefined): string {
     return "Нет ответа";
 }
 
-export function Review({ tasks, answers, onRestart, onBack, onClear }: ReviewProps) {
+export function Review({ tasks, answers, onRestart, onBack, onClear, isClearing }: ReviewProps) {
     return (
         <section>
             <h2>Обзор ответов</h2>
@@ -34,8 +35,9 @@ export function Review({ tasks, answers, onRestart, onBack, onClear }: ReviewPro
                             <p>{task.prompt}</p>
                             <p>Ответ: {describeAnswer(task, answer)}</p>
                             {onClear && answer !== undefined && (
-                                <button onClick={() => onClear(task.id)}>
-                                    Очистить ответ
+                                <button onClick={() => onClear(task.id)}
+                                    disabled={isClearing}>
+                                    {isClearing ? "Очистка..." : "Очистить ответ"}
                                 </button>
                             )}
                         </li>

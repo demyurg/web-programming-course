@@ -5,6 +5,7 @@ type TaskCardProps = {
     answer: Answer | undefined
     onAnswer: (answer: Answer) => void
     onClear: (taskId: string) => void    
+    isClearing: boolean
 }
 
 type OptionListProps = {
@@ -59,7 +60,7 @@ function ShortTextField({ task, answer, onAnswer }: ShortTextFieldProps) {
     )
 }
 
-export function TaskCard({ task, answer, onAnswer, onClear }: TaskCardProps) {
+export function TaskCard({ task, answer, onAnswer, onClear, isClearing }: TaskCardProps) {
     if (task === undefined) return <p>Нет данных</p>
 
     return (
@@ -73,7 +74,7 @@ export function TaskCard({ task, answer, onAnswer, onClear }: TaskCardProps) {
             }
             <button
                 onClick={() => onClear(task.id)}
-                disabled={answer === undefined}
+                disabled={answer === undefined || isClearing}
             >
                 Очистить ответ
             </button>
