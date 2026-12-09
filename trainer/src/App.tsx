@@ -87,7 +87,7 @@ export default function App() {
         setTrainingSet({
           id: restored.setId,
           title: "Восстановленная попытка",
-          tasks: restored.tasks,
+          tasks: restored.tasks.map((t: any) => ({ ...t, text: t.prompt ?? t.text })),
         });
       }
       
@@ -121,7 +121,7 @@ export default function App() {
         setTrainingSet({
           id: newAttempt.setId,
           title: "Попытка",
-          tasks: newAttempt.tasks,
+          tasks: newAttempt.tasks.map((t: any) => ({ ...t, text: t.prompt ?? t.text })),
         });
       }
       
