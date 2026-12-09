@@ -41,7 +41,7 @@ export function ResultScreen({ result, onRestart }: ResultScreenProps) {
       </ul>
 
       <button type="button" onClick={onRestart} style={{ marginTop: "1rem", padding: "0.5rem 1rem" }}>
-        Начать новую попытку
+        Вернуться к выбору модуля
       </button>
     </section>
   );

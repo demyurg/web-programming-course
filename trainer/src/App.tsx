@@ -1,117 +1,149 @@
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import type { TrainingSet } from "./domain";
 import type { Attempt, Result } from "./model/apiTypes";
-import { getSets, getSet, createAttempt, getAttempt, getResult } from "./api/trainerApi";
+import type { ConnectionConfig, AvailableSet } from "./api/trainerApi";
+import { getAvailableSets, getSet, createAttempt, getAttempt, getResult } from "./api/trainerApi";
+import { ConnectionScreen } from "./components/ConnectionScreen";
+import { ModuleSelectionScreen } from "./components/ModuleSelectionScreen";
 import { AttemptScreen } from "./AttemptScreen";
 import { ResultScreen } from "./components/ResultScreen";
 
+// Какие экраны у нас есть
+type Screen = "connect" | "select-module" | "attempt" | "result";
+
 export default function App() {
-  // --- 1. СОСТОЯНИЯ ---
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
+  const [screen, setScreen] = useState<Screen>("connect");
   
+  // Данные подключения
+  const [config, setConfig] = useState<ConnectionConfig | null>(null);
+  
+  // Данные для выбора модуля
+  const [availableSets, setAvailableSets] = useState<AvailableSet[]>([]);
+  const [currentAttemptId, setCurrentAttemptId] = useState<string | null>(null);
+  
+  // Данные для прохождения
   const [set, setSet] = useState<TrainingSet | null>(null);
   const [attempt, setAttempt] = useState<Attempt | null>(null);
-  const [result, setResult] = useState<Result | null>(null); 
+  const [result, setResult] = useState<Result | null>(null);
 
-  // --- 2. ЗАГРУЗКА ПРИ СТАРТЕ ---
-  // useEffect позволяет делать загрузку первоначальных данных только после монтирования компонента
-  useEffect(() => {
-    async function loadData() {
-      try {
-        setLoading(true);
-        setError(null);
+  // Общие состояния загрузки/ошибки
+  const [isLoading, setIsLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
 
-        const savedId = localStorage.getItem("attemptId");
-        
-        // Если есть сохраненный ID, пытаемся восстановить
-        if (savedId) {
-          try {
-            const existingAttempt = await getAttempt(savedId);
-            const existingSet = await getSet(existingAttempt.setId);
-            
-            setAttempt(existingAttempt);
-            setSet(existingSet);
-
-            // Если попытка уже была завершена, подгружаем результат
-            if (existingAttempt.status === "submitted") {
-              const existingResult = await getResult(existingAttempt.id);
-              setResult(existingResult);
-            }
-            return; // Выходим, всё загружено
-          } catch (e) {
-            // Если это 404 (попытка не найдена), идем создавать новую
-            if (e instanceof Error && e.message.includes("404")) {
-              localStorage.removeItem("attemptId");
-            } else {
-              throw e; // Пробрасываем сетевую ошибку сразу во внешний catch, не пытаясь создавать новую
-            }
-          }
-        }
-
-        // Если ID нет (или он не сработал), создаем новую попытку
-        const sets = await getSets();
-        if (sets.length === 0) throw new Error("На сервере нет доступных модулей");
-        
-        const targetSetId = sets[0].id;
-        const loadedSet = await getSet(targetSetId);
-        const newAttempt = await createAttempt(targetSetId);
-        
-        localStorage.setItem("attemptId", newAttempt.id);
-        setSet(loadedSet);
-        setAttempt(newAttempt);
-
-      } catch (err) {
-        setError(err instanceof Error ? err.message : "Неизвестная ошибка");
-      } finally {
-        setLoading(false);
-      }
+  // 1. Обработка нажатия "Подключиться"
+  const handleConnect = async (newConfig: ConnectionConfig) => {
+    setIsLoading(true);
+    setError(null);
+    try {
+      const data = await getAvailableSets(newConfig);
+      setConfig(newConfig);
+      setAvailableSets(data.sets);
+      setCurrentAttemptId(data.currentAttemptId);
+      setScreen("select-module");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Ошибка подключения");
+    } finally {
+      setIsLoading(false);
     }
-
-    loadData();
-  }, []);
-
-  // --- 3. ОБРАБОТЧИКИ ---
-  
-  // Сброс попытки (вызывается с экрана результата)
-  const handleRestart = () => {
-    localStorage.removeItem("attemptId");
-    window.location.reload();
   };
 
-  // --- 4. РЕНДЕРИНГ ---
+  // 2. Запуск выбранного модуля
+  const handleSelectModule = async (setId: string) => {
+    if (!config) return;
+    setIsLoading(true);
+    setError(null);
+    try {
+      // Загружаем сам модуль (с заданиями)
+      const loadedSet = await getSet(config, setId);
+      
+      let activeAttempt: Attempt;
+      
+      // Если сервер вернул currentAttemptId, проверяем, можно ли его продолжить
+      if (currentAttemptId) {
+        try {
+          activeAttempt = await getAttempt(config, currentAttemptId);
+          // Если попытка относится к другому модулю, создаем новую
+          if (activeAttempt.setId !== setId) {
+            activeAttempt = await createAttempt(config, setId);
+          }
+        } catch {
+          // Если не удалось восстановить (например, 404), создаем новую
+          activeAttempt = await createAttempt(config, setId);
+        }
+      } else {
+        // Если нет указателя на попытку - создаем новую
+        activeAttempt = await createAttempt(config, setId);
+      }
 
-  if (loading) return <p>Загрузка модуля и попытки...</p>;
-  
-  if (error) {
-    return (
-      <div style={{ color: "red" }}>
-        <p>Ошибка: {error}</p>
-        <button onClick={() => window.location.reload()}>Повторить</button>
-      </div>
-    );
-  }
+      setSet(loadedSet);
+      setAttempt(activeAttempt);
+      
+      // Если попытка уже была завершена, показываем результат
+      if (activeAttempt.status === "submitted") {
+        const res = await getResult(config, activeAttempt.id);
+        setResult(res);
+        setScreen("result");
+      } else {
+        setScreen("attempt");
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Ошибка запуска модуля");
+    } finally {
+      setIsLoading(false);
+    }
+  };
 
-  if (!set || !attempt) return <p>Данные не загружены</p>;
+  // Сброс и возврат к началу
+  const handleRestart = () => {
+    setAttempt(null);
+    setResult(null);
+    setScreen("select-module"); // Возвращаем к выбору модуля
+  };
 
-  // Если есть результат — показываем экран результата
-  if (result) {
-    return (
-      <main style={{ padding: "2rem" }}>
-        <ResultScreen result={result} onRestart={handleRestart} />
-      </main>
-    );
-  }
-
-  // Иначе — показываем экран прохождения
   return (
-    <main style={{ padding: "2rem" }}>
-      <AttemptScreen 
-        set={set} 
-        attempt={attempt} 
-        onAttemptUpdate={setAttempt} 
-        onResult={setResult} 
-      />
-    </main>
+    <div style={{ padding: "2rem", fontFamily: "sans-serif" }}>
+      
+      {/* ЭКРАН 1: ПОДКЛЮЧЕНИЕ */}
+      {screen === "connect" && (
+        <ConnectionScreen 
+          onConnect={handleConnect} 
+          isLoading={isLoading} 
+          error={error} 
+        />
+      )}
+
+      {/* ЭКРАН 2: ВЫБОР МОДУЛЯ */}
+      {screen === "select-module" && (
+        <ModuleSelectionScreen 
+          sets={availableSets} 
+          onSelect={handleSelectModule} 
+          isLoading={isLoading} 
+          error={error} 
+        />
+      )}
+
+      {/* ЭКРАН 3: ПРОХОЖДЕНИЕ */}
+      {screen === "attempt" && set && attempt && config && (
+        <AttemptScreen 
+          set={set} 
+          attempt={attempt} 
+          config={config} // Передаем конфиг для запросов
+          onAttemptUpdate={setAttempt} 
+          onResult={(res) => {
+            setResult(res);
+            setScreen("result");
+          }}
+          onRestart={handleRestart}
+        />
+      )}
+
+      {/* ЭКРАН 4: РЕЗУЛЬТАТ */}
+      {screen === "result" && result && (
+        <ResultScreen 
+          result={result} 
+          onRestart={handleRestart} 
+        />
+      )}
+    </div>
   );
 }

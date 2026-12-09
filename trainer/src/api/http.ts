@@ -20,7 +20,7 @@ export async function request<T>(
       } catch {
         // Если тело не JSON, оставляем стандартное сообщение
       }
-      throw new Error(errorMessage);
+      throw new Error(errorMessage, { cause: response.status });
     }
 
     // 2. Если статус ок, читаем JSON. (Если тело пустое, вернется null, это нормально для DELETE)

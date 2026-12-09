@@ -1,6 +1,7 @@
 import { useState } from "react";
 import type { TrainingSet, Answer } from "./domain";
 import type { Attempt, Result } from "./model/apiTypes";
+import type { ConnectionConfig } from "./api/trainerApi";
 import { getProgress } from "./domain";
 import { getMissedTasks } from "./attempt"; 
 import { saveAnswer, deleteAnswer, submitAttempt, getResult } from "./api/trainerApi";
@@ -11,11 +12,13 @@ import { AttemptReview } from "./components/AttemptReview";
 type AttemptScreenProps = {
   set: TrainingSet;
   attempt: Attempt;
+  config: ConnectionConfig;
   onAttemptUpdate: (newAttempt: Attempt) => void;
+  onRestart: () => void;
   onResult: (result: Result) => void;
 };
 
-export function AttemptScreen({ set, attempt, onAttemptUpdate, onResult }: AttemptScreenProps) {
+export function AttemptScreen({ set, attempt, config, onAttemptUpdate, onRestart, onResult }: AttemptScreenProps) {
   const [demoFail, setDemoFail] = useState(false);
   
   const [currentIndex, setCurrentIndex] = useState(0);
@@ -35,12 +38,17 @@ export function AttemptScreen({ set, attempt, onAttemptUpdate, onResult }: Attem
   const handleAnswerChange = async (answer: Answer) => {
     setIsLoading(true);
     setError(null);
+    
     try {
-      //const updatedAttempt = await saveAnswer(attempt.id, answer);
+      // Если это текстовый ответ и он пустой (или одни пробелы) - отправляем DELETE
+      if (answer.kind === "short-text" && !answer.text.trim()) {
+        const updatedAttempt = await deleteAnswer(config, attempt.id, answer.taskId);
+        onAttemptUpdate(updatedAttempt);
+        return;
+      }
 
-      const headers = demoFail ? { "X-Demo-Fail": "1" } : undefined;
-      const updatedAttempt = await saveAnswer(attempt.id, answer, headers);
-
+      // Иначе сохраняем (PUT)
+      const updatedAttempt = await saveAnswer(config, attempt.id, answer);
       onAttemptUpdate(updatedAttempt); 
     } catch (err) {
       setError(err instanceof Error ? err.message : "Ошибка сохранения");
@@ -54,11 +62,7 @@ export function AttemptScreen({ set, attempt, onAttemptUpdate, onResult }: Attem
     setIsLoading(true);
     setError(null);
     try {
-      //const updatedAttempt = await deleteAnswer(attempt.id, taskId);
-
-      const headers = demoFail ? { "X-Demo-Fail": "1" } : undefined;
-      const updatedAttempt = await deleteAnswer(attempt.id, taskId, headers);
-
+      const updatedAttempt = await deleteAnswer(config, attempt.id, taskId);
       onAttemptUpdate(updatedAttempt);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Ошибка удаления");
@@ -81,13 +85,10 @@ export function AttemptScreen({ set, attempt, onAttemptUpdate, onResult }: Attem
     setError(null);
     try {
       // 1. Отправляем submit
-      //await submitAttempt(attempt.id);
-
-      const headers = demoFail ? { "X-Demo-Fail": "1" } : undefined;
-      await submitAttempt(attempt.id, headers);
+      await submitAttempt(config, attempt.id);
 
       // 2. Запрашиваем результат
-      const result = await getResult(attempt.id);
+      const result = await getResult(config, attempt.id);
       
       // Отдаем результат наверх в App, чтобы он переключил экран
       onResult(result);
@@ -140,15 +141,6 @@ export function AttemptScreen({ set, attempt, onAttemptUpdate, onResult }: Attem
           </div>
 
           <div style={{ flex: 1 }}>
-            
-            <label style={{ display: "block", marginBottom: "1rem", color: "red" }}>
-              <input 
-                type="checkbox" 
-                checked={demoFail} 
-                onChange={(e) => setDemoFail(e.target.checked)} 
-              /> 
-              Режим ошибки (X-Demo-Fail)
-            </label>
 
             <div style={{ opacity: isLoading ? 0.5 : 1, pointerEvents: isLoading ? "none" : "auto" }}>
               <TaskCard
