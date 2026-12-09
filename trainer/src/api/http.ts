@@ -1,8 +1,23 @@
 import { applyFault } from "./fault";
 
-export const API_BASE = "http://localhost:3001/api";
+export const DEFAULT_SERVER_URL = "http://localhost:3001";
 
-// ↓ Добавлено: тип для логирования запросов
+let currentServerUrl = DEFAULT_SERVER_URL;
+let currentAccessCode = "";
+
+export function setApiConnection(serverUrl: string, accessCode: string): void {
+  currentServerUrl = serverUrl.trim().replace(/\/+$/, "") || DEFAULT_SERVER_URL;
+  currentAccessCode = accessCode.trim();
+}
+
+export function getApiBase(): string {
+  return `${currentServerUrl}/api`;
+}
+
+export function getAccessCode(): string {
+  return currentAccessCode;
+}
+
 export interface LogEntry {
   id: string;
   timestamp: number;
@@ -13,10 +28,8 @@ export interface LogEntry {
   error?: string;
 }
 
-// ↓ Добавлено: тип ошибки по диапазону HTTP-статуса
 export type HttpErrorKind = "client" | "server";
 
-// ↓ Добавлено: ошибка с информацией о HTTP-статусе и его категории
 export class HttpError extends Error {
   readonly status: number;
   readonly kind: HttpErrorKind;
@@ -29,13 +42,13 @@ export class HttpError extends Error {
   }
 }
 
-// Пояснение к HTTP-статусу для пользователя
 const CLIENT_ERROR_MESSAGES: Record<number, string> = {
   400: "некорректный запрос",
-  401: "требуется авторизация",
-  403: "доступ запрещён",
+  401: "неверный или истёкший код доступа",
+  403: "доступ к модулю или попытке запрещён",
   404: "ресурс не найден",
-  409: "конфликт состояния",
+  409: "конфликт состояния попытки",
+  413: "слишком большое тело запроса",
   422: "данные не прошли проверку",
   429: "слишком много запросов",
 };
@@ -56,7 +69,6 @@ function describeHttpError(status: number): string {
   return `Ошибка клиента (HTTP ${status}): ${known}`;
 }
 
-// Пояснение к ошибке запроса с учётом категории HTTP-статуса
 export function describeError(error: unknown, fallback: string): string {
   if (error instanceof HttpError) {
     return error.kind === "server"
@@ -68,7 +80,7 @@ export function describeError(error: unknown, fallback: string): string {
       return "Превышено время ожидания ответа сервера. Попробуйте повторить позже.";
     }
     if (error.name === "TypeError") {
-      return "Не удалось подключиться к серверу. Проверьте, запущен ли сервер.";
+      return "Не удалось подключиться к серверу. Проверьте адрес API и запуск сервера.";
     }
     return error.message;
   }
@@ -76,7 +88,6 @@ export function describeError(error: unknown, fallback: string): string {
 }
 
 async function handleResponse<T>(response: Response): Promise<T> {
-  // 2xx — успех; всё остальное — ошибка с категорией 4xx/5xx
   if (!response.ok) {
     const detail = await response.text().catch(() => "");
     const base = describeHttpError(response.status);
@@ -85,20 +96,24 @@ async function handleResponse<T>(response: Response): Promise<T> {
       detail ? `${base}. Ответ сервера: ${detail}` : base,
     );
   }
-  // 204 No Content — успешный ответ без тела
   if (response.status === 204) return undefined as T;
   return response.json() as Promise<T>;
 }
 
-// Обёртка над fetch: проверяет fault-injection перед запросом
 export async function request<T>(
-  url: string,
+  path: string,
   init: RequestInit = {},
 ): Promise<T> {
   const method = (init.method ?? "GET").toUpperCase();
+  const headers = new Headers(init.headers);
+  if (currentAccessCode) {
+    headers.set("X-Access-Code", currentAccessCode);
+  }
+
+  const url = path.startsWith("http") ? path : `${getApiBase()}${path}`;
   const fault = applyFault(method);
   if (fault === "skip") {
-    const response = await fetch(url, init);
+    const response = await fetch(url, { ...init, headers });
     return handleResponse<T>(response);
   }
   return handleResponse<T>(fault);

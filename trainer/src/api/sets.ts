@@ -1,10 +1,9 @@
-import type { TrainingSet } from "../model/domain";
-import { API_BASE, request } from "./http";
+import type { AvailableSetsResponse, TrainingSet } from "../model/domain";
+import { getApiBase, request } from "./http";
 
-// Проверка доступности сервера (без fault-injection, иначе сама себя сломает)
 export async function pingServer(): Promise<{ ok: boolean; message: string }> {
   try {
-    const response = await fetch(`${API_BASE}/sets`, {
+    const response = await fetch(`${getApiBase()}/sets`, {
       method: "GET",
       signal: AbortSignal.timeout(3000),
     });
@@ -20,6 +19,10 @@ export async function pingServer(): Promise<{ ok: boolean; message: string }> {
   }
 }
 
+export async function fetchAvailableSets(): Promise<AvailableSetsResponse> {
+  return request<AvailableSetsResponse>("/available-sets");
+}
+
 export async function fetchSet(id: string): Promise<TrainingSet> {
-  return request<TrainingSet>(`${API_BASE}/sets/${id}`);
+  return request<TrainingSet>(`/sets/${id}`);
 }

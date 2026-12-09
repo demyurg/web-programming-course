@@ -29,7 +29,17 @@ export interface TrainingSet {
   tasks: readonly Task[];
 }
 
-// ↓ Добавлен kind — требуется контрактом API
+export interface SetSummary {
+  id: string;
+  title: string;
+  taskCount: number;
+}
+
+export interface AvailableSetsResponse {
+  sets: readonly SetSummary[];
+  currentAttemptId: string | null;
+}
+
 export interface SingleChoiceAnswer {
   kind: "single-choice";
   taskId: string;
@@ -49,13 +59,12 @@ export type AttemptStatus = "in-progress" | "submitted" | "pending-review";
 export interface Attempt {
   id: string;
   setId: string;
+  tasks?: readonly Task[];
   status: AttemptStatus;
   answers: readonly Answer[];
   score?: number | null;
 }
 
-// ↓ Исправлено: статус результата сервера — "graded" | "pending-review",
-// а не AttemptStatus. См. course/CONTRACT.md раздел "Result".
 export type ResultStatus = "graded" | "pending-review";
 
 export type ResultItemStatus =

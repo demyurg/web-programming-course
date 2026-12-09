@@ -1,6 +1,6 @@
 import type { Answer, AttemptStatus } from "./domain";
 
-const STORAGE_PREFIX = "trainer-draft-";
+const STORAGE_PREFIX = "trainer-draft-v2-";
 
 export interface Draft {
   version: 1;
@@ -12,8 +12,13 @@ export interface Draft {
   score?: number | null;
 }
 
-export function getStorageKey(setId: string): string {
-  return `${STORAGE_PREFIX}${setId}`;
+export function getStorageKey(
+  serverUrl: string,
+  accessCode: string,
+  setId: string,
+): string {
+  const scope = encodeURIComponent(`${serverUrl.trim()}|${accessCode.trim()}`);
+  return `${STORAGE_PREFIX}${scope}-${setId}`;
 }
 
 export function readDraft(raw: string | null): Draft | null {
@@ -75,9 +80,16 @@ export function readDraft(raw: string | null): Draft | null {
   }
 }
 
-export function saveDraft(draft: Draft): { success: boolean; error?: string } {
+export function saveDraft(
+  serverUrl: string,
+  accessCode: string,
+  draft: Draft,
+): { success: boolean; error?: string } {
   try {
-    localStorage.setItem(getStorageKey(draft.setId), JSON.stringify(draft));
+    localStorage.setItem(
+      getStorageKey(serverUrl, accessCode, draft.setId),
+      JSON.stringify(draft),
+    );
     return { success: true };
   } catch (error) {
     return {
@@ -87,9 +99,13 @@ export function saveDraft(draft: Draft): { success: boolean; error?: string } {
   }
 }
 
-export function clearDraft(setId: string): void {
+export function clearDraft(
+  serverUrl: string,
+  accessCode: string,
+  setId: string,
+): void {
   try {
-    localStorage.removeItem(getStorageKey(setId));
+    localStorage.removeItem(getStorageKey(serverUrl, accessCode, setId));
   } catch {
     // ignore
   }
