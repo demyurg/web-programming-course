@@ -50,7 +50,7 @@ export function calculateProgress(tasks: Task[], answers: Answer[]): Progress {
     answers
       .filter((answer) => {
         if (answer.kind === "short-text") {
-          return answer.text.length > 0;
+          return answer.text.trim().length > 0;
         }
         return true;
       })
@@ -59,32 +59,26 @@ export function calculateProgress(tasks: Task[], answers: Answer[]): Progress {
 
   const filled = tasks.filter((task) => answeredTaskIds.has(task.id)).length;
 
-  return {
-    filled,
-    total: tasks.length,
-  };
+  return { filled, total: tasks.length };
 }
-
 
 export function updateAnswer(answers: Answer[], newAnswer: Answer): Answer[] {
   const others = answers.filter((a) => a.taskId !== newAnswer.taskId);
   
-  
-  if (newAnswer.kind === "short-text" && newAnswer.text === "") {
+  // По контракту курса: пробелы и пустая строка считаются незаполненным ответом
+  if (newAnswer.kind === "short-text" && newAnswer.text.trim() === "") {
     return others;
   }
   
   return [...others, newAnswer];
 }
 
-
 export function getUnansweredTaskIds(tasks: Task[], answers: Answer[]): string[] {
   return tasks
     .filter((task) => {
       const answer = answers.find((a) => a.taskId === task.id);
       if (!answer) return true;
-      
-      if (answer.kind === "short-text" && answer.text === "") return true; 
+      if (answer.kind === "short-text" && answer.text.trim() === "") return true; 
       return false;
     })
     .map((t) => t.id);

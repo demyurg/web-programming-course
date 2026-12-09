@@ -4,14 +4,14 @@ type TaskListProps = {
   tasks: Task[];
   selectedId: string | undefined;
   onSelect: (id: string) => void;
-  unansweredIds: string[];
+  answeredIds: string[];
 };
 
-export function TaskList({ tasks, selectedId, onSelect, unansweredIds }: TaskListProps) {
+export function TaskList({ tasks, selectedId, onSelect, answeredIds }: TaskListProps) {
   return (
     <ul style={{ listStyle: 'none', padding: 0 }}>
       {tasks.map((task) => {
-        const isUnanswered = unansweredIds.includes(task.id);
+        const isAnswered = answeredIds.includes(task.id);
         return (
           <li key={task.id} style={{ marginBottom: '8px' }}>
             <button
@@ -22,14 +22,14 @@ export function TaskList({ tasks, selectedId, onSelect, unansweredIds }: TaskLis
                 cursor: 'pointer',
                 fontWeight: selectedId === task.id ? 'bold' : 'normal',
                 border: selectedId === task.id ? '2px solid #007bff' : '1px solid #ccc',
-                borderLeft: isUnanswered ? '4px solid red' : '4px solid green',
+                borderLeft: isAnswered ? '4px solid green' : '4px solid red',
                 borderRadius: '4px',
                 background: selectedId === task.id ? '#e7f1ff' : 'white',
                 width: '100%',
                 textAlign: 'left',
               }}
             >
-              {task.topic}: {task.id} {isUnanswered ? '(не заполнено)' : '✓'}
+              {task.topic}: {task.id} {isAnswered ? '✓' : '(не заполнено)'}
             </button>
           </li>
         );
