@@ -1,6 +1,6 @@
-import type { Answer, Task, TrainingSet } from "./domain.js";
+import type { Answer, Task } from "./domain.js";
 
-export const API_BASE = "http://localhost:3001";
+export const DEFAULT_API_BASE = "http://localhost:3001";
 
 export type RequestState<T> =
   | { status: "idle" }
@@ -10,20 +10,38 @@ export type RequestState<T> =
 
 export class ApiError extends Error {
   readonly status: number | undefined;
-  constructor(message: string, status?: number) {
+  readonly code: string | undefined;
+
+  constructor(message: string, status?: number, code?: string) {
     super(message);
     this.name = "ApiError";
     this.status = status;
+    this.code = code;
   }
 }
 
-export type SetSummary = { id: string; title: string };
+export type ApiConnection = {
+  baseUrl: string;
+  accessCode: string;
+};
+
+export type SetSummary = {
+  id: string;
+  title: string;
+  taskCount: number;
+};
+
+export type AvailableSetsResponse = {
+  sets: SetSummary[];
+  currentAttemptId: string | null;
+};
 
 export type ServerAttempt = {
   id: string;
   setId: string;
   status: "in-progress" | "submitted";
   answers: Answer[];
+  tasks: Task[];
 };
 
 export type ResultItem = {
@@ -35,6 +53,7 @@ export type ResultItem = {
 };
 
 export type AttemptResult = {
+  attemptId?: string;
   status: "submitted" | "pending-review" | "graded";
   score: number | null;
   maxScore: number;
@@ -47,17 +66,64 @@ type RequestOptions = {
   failHeader?: boolean;
 };
 
+function normalizeBaseUrl(baseUrl: string): string {
+  return baseUrl.trim().replace(/\/+$/, "");
+}
+
+function extractServerError(
+  text: string,
+  status: number,
+): { message: string; code?: string } {
+  if (text) {
+    try {
+      const parsed: unknown = JSON.parse(text);
+      if (typeof parsed === "object" && parsed !== null) {
+        const err = (parsed as Record<string, unknown>).error;
+        if (typeof err === "object" && err !== null) {
+          const errObj = err as Record<string, unknown>;
+          const code =
+            typeof errObj.code === "string" ? errObj.code : undefined;
+          const msg =
+            typeof errObj.message === "string" ? errObj.message : undefined;
+          if (msg) {
+            return {
+              message: code ? `${msg} (${code}, HTTP ${status})` : msg,
+              code,
+            };
+          }
+        }
+      }
+    } catch {
+      // не JSON — используем стандартное сообщение
+    }
+  }
+  return { message: `Ошибка сервера: HTTP ${status}` };
+}
+
 async function request<T>(
+  conn: ApiConnection,
   path: string,
   options: RequestOptions = {},
 ): Promise<T> {
+  const base = normalizeBaseUrl(conn.baseUrl);
+  if (!base) {
+    throw new ApiError("Укажите адрес API");
+  }
+
   const headers: Record<string, string> = {};
-  if (options.body !== undefined) headers["Content-Type"] = "application/json";
-  if (options.failHeader) headers["X-Demo-Fail"] = "1";
+  if (conn.accessCode.trim() !== "") {
+    headers["X-Access-Code"] = conn.accessCode.trim();
+  }
+  if (options.body !== undefined) {
+    headers["Content-Type"] = "application/json";
+  }
+  if (options.failHeader) {
+    headers["X-Demo-Fail"] = "1";
+  }
 
   let response: Response;
   try {
-    response = await fetch(`${API_BASE}${path}`, {
+    response = await fetch(`${base}${path}`, {
       method: options.method ?? "GET",
       headers,
       body:
@@ -66,17 +132,16 @@ async function request<T>(
   } catch {
     throw new ApiError("Нет соединения: сервер недоступен");
   }
+
+  const text = await response.text();
   if (!response.ok) {
-    throw new ApiError(
-      `Ошибка сервера: HTTP ${response.status}`,
-      response.status,
-    );
+    const extracted = extractServerError(text, response.status);
+    throw new ApiError(extracted.message, response.status, extracted.code);
   }
-  if (response.status === 204) {
+  if (response.status === 204 || !text) {
     return undefined as T;
   }
-  const text = await response.text();
-  return (text ? JSON.parse(text) : undefined) as T;
+  return JSON.parse(text) as T;
 }
 
 // --- Валидация JSON ---
@@ -95,7 +160,7 @@ function parseTask(raw: unknown): Task {
         ? t.prompt
         : null;
   if (question === null) {
-    throw new ApiError(`Задание ${t.id}: нет поля question/prompt`);
+    throw new ApiError(`Задание ${t.id}: нет поля prompt/question`);
   }
   const topic = typeof t.topic === "string" ? t.topic : "";
   const code = typeof t.code === "string" ? t.code : undefined;
@@ -117,7 +182,7 @@ function parseTask(raw: unknown): Task {
             ? opt.label
             : null;
       if (typeof opt.id !== "string" || text === null) {
-        throw new ApiError(`Задание ${t.id}: у варианта нет id/text`);
+        throw new ApiError(`Задание ${t.id}: у варианта нет id/label`);
       }
       return { id: opt.id, text };
     });
@@ -129,35 +194,30 @@ function parseTask(raw: unknown): Task {
   throw new ApiError(`Задание ${t.id}: неизвестный kind «${String(t.kind)}»`);
 }
 
-function parseSet(raw: unknown): TrainingSet {
-  if (typeof raw !== "object" || raw === null)
-    throw new ApiError("Неверный формат набора");
-  const s = raw as Record<string, unknown>;
-  if (
-    typeof s.id !== "string" ||
-    typeof s.title !== "string" ||
-    !Array.isArray(s.tasks)
-  ) {
-    throw new ApiError("Неверный формат набора");
+function parseAvailableSets(raw: unknown): AvailableSetsResponse {
+  if (typeof raw !== "object" || raw === null) {
+    throw new ApiError("Неверный формат ответа /api/available-sets");
   }
-  return {
-    id: s.id,
-    title: s.title,
-    tasks: (s.tasks as unknown[]).map(parseTask),
-  };
-}
-
-function parseSets(raw: unknown): SetSummary[] {
-  if (!Array.isArray(raw)) throw new ApiError("Неверный формат списка наборов");
-  return (raw as unknown[]).map((item) => {
-    if (typeof item !== "object" || item === null)
-      throw new ApiError("Неверный формат набора");
+  const obj = raw as Record<string, unknown>;
+  if (!Array.isArray(obj.sets)) {
+    throw new ApiError("В ответе сервера отсутствует список sets");
+  }
+  const sets: SetSummary[] = (obj.sets as unknown[]).map((item) => {
+    if (typeof item !== "object" || item === null) {
+      throw new ApiError("Неверный формат элемента модуля");
+    }
     const s = item as Record<string, unknown>;
     if (typeof s.id !== "string" || typeof s.title !== "string") {
-      throw new ApiError("Неверный формат набора");
+      throw new ApiError("У модуля отсутствуют обязательные поля id/title");
     }
-    return { id: s.id, title: s.title };
+    const taskCount = typeof s.taskCount === "number" ? s.taskCount : 0;
+    return { id: s.id, title: s.title, taskCount };
   });
+
+  const currentAttemptId =
+    typeof obj.currentAttemptId === "string" ? obj.currentAttemptId : null;
+
+  return { sets, currentAttemptId };
 }
 
 function parseAnswer(raw: unknown): Answer {
@@ -178,8 +238,9 @@ function parseAnswer(raw: unknown): Answer {
 }
 
 function parseAttempt(raw: unknown): ServerAttempt {
-  if (typeof raw !== "object" || raw === null)
+  if (typeof raw !== "object" || raw === null) {
     throw new ApiError("Неверный формат попытки");
+  }
   const a = raw as Record<string, unknown>;
   if (typeof a.id !== "string" || typeof a.setId !== "string") {
     throw new ApiError("Неверный формат попытки");
@@ -191,7 +252,10 @@ function parseAttempt(raw: unknown): ServerAttempt {
   const answers = Array.isArray(a.answers)
     ? (a.answers as unknown[]).map(parseAnswer)
     : [];
-  return { id: a.id, setId: a.setId, status, answers };
+  const tasks = Array.isArray(a.tasks)
+    ? (a.tasks as unknown[]).map(parseTask)
+    : [];
+  return { id: a.id, setId: a.setId, status, answers, tasks };
 }
 
 function parseResultItem(raw: unknown): ResultItem {
@@ -242,6 +306,7 @@ function parseResult(raw: unknown): AttemptResult {
     ? (r.items as unknown[]).map(parseResultItem)
     : [];
   return {
+    attemptId: typeof r.attemptId === "string" ? r.attemptId : undefined,
     status: r.status,
     score: r.score,
     maxScore: typeof r.maxScore === "number" ? r.maxScore : items.length,
@@ -250,35 +315,59 @@ function parseResult(raw: unknown): AttemptResult {
 }
 
 export const api = {
-  loadSets: () => request<unknown>("/api/sets").then(parseSets),
-  loadSet: (id: string) =>
-    request<unknown>(`/api/sets/${encodeURIComponent(id)}`).then(parseSet),
-  createAttempt: (setId: string) =>
-    request<unknown>("/api/attempts", { method: "POST", body: { setId } }).then(
-      parseAttempt,
-    ),
-  loadAttempt: (attemptId: string) =>
-    request<unknown>(`/api/attempts/${encodeURIComponent(attemptId)}`).then(
-      parseAttempt,
-    ),
-  saveAnswer: (attemptId: string, answer: Answer, failHeader?: boolean) =>
+  loadAvailableSets: (conn: ApiConnection) =>
+    request<unknown>(conn, "/api/available-sets").then(parseAvailableSets),
+
+  createAttempt: (conn: ApiConnection, setId: string) =>
+    request<unknown>(conn, "/api/attempts", {
+      method: "POST",
+      body: { setId },
+    }).then(parseAttempt),
+
+  loadAttempt: (conn: ApiConnection, attemptId: string) =>
     request<unknown>(
+      conn,
+      `/api/attempts/${encodeURIComponent(attemptId)}`,
+    ).then(parseAttempt),
+
+  saveAnswer: (
+    conn: ApiConnection,
+    attemptId: string,
+    answer: Answer,
+    failHeader?: boolean,
+  ) =>
+    request<unknown>(
+      conn,
       `/api/attempts/${encodeURIComponent(attemptId)}/answers/${encodeURIComponent(answer.taskId)}`,
       { method: "PUT", body: answer, failHeader },
     ).then(parseAttempt),
-  clearAnswer: (attemptId: string, taskId: string, failHeader?: boolean) =>
+
+  clearAnswer: (
+    conn: ApiConnection,
+    attemptId: string,
+    taskId: string,
+    failHeader?: boolean,
+  ) =>
     request<unknown>(
+      conn,
       `/api/attempts/${encodeURIComponent(attemptId)}/answers/${encodeURIComponent(taskId)}`,
       { method: "DELETE", failHeader },
     ).then(parseAttempt),
-  submit: (attemptId: string, failHeader?: boolean) =>
-    request<unknown>(`/api/attempts/${encodeURIComponent(attemptId)}/submit`, {
-      method: "POST",
-      body: {},
-      failHeader,
-    }).then(parseResult),
-  loadResult: (attemptId: string) =>
+
+  submit: (conn: ApiConnection, attemptId: string, failHeader?: boolean) =>
     request<unknown>(
+      conn,
+      `/api/attempts/${encodeURIComponent(attemptId)}/submit`,
+      {
+        method: "POST",
+        body: {},
+        failHeader,
+      },
+    ).then(parseResult),
+
+  loadResult: (conn: ApiConnection, attemptId: string) =>
+    request<unknown>(
+      conn,
       `/api/attempts/${encodeURIComponent(attemptId)}/result`,
     ).then(parseResult),
 };

@@ -1,8 +1,14 @@
 import { useCallback, useEffect, useReducer, useState } from "react";
-import type { ReactNode } from "react";
-import type { Answer, Task, TrainingSet } from "./domain.js";
-import type { AttemptResult, RequestState, SetSummary } from "./api.js";
-import { ApiError, api } from "./api.js";
+import type { FormEvent, ReactNode } from "react";
+import type { Answer, Task } from "./domain.js";
+import type {
+  ApiConnection,
+  AttemptResult,
+  RequestState,
+  ServerAttempt,
+  SetSummary,
+} from "./api.js";
+import { ApiError, DEFAULT_API_BASE, api } from "./api.js";
 import { attemptReducer, createInitialAttempt } from "./reducer.js";
 import { clearAttemptRef, readAttemptRef, writeAttemptRef } from "./storage.js";
 import type { SaveState } from "./types.js";
@@ -12,19 +18,64 @@ import { TaskList } from "./components/TaskList.js";
 import { TaskCard } from "./components/TaskCard.js";
 import { AttemptReview } from "./components/AttemptReview.js";
 
+const CONN_STORAGE_KEY = "trainer-a6-connection";
+
 function errorMessage(e: unknown): string {
   return e instanceof Error ? e.message : "Неизвестная ошибка";
 }
 
+function readSavedConnection(): ApiConnection | null {
+  try {
+    const raw = sessionStorage.getItem(CONN_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed: unknown = JSON.parse(raw);
+    if (typeof parsed !== "object" || parsed === null) return null;
+    const obj = parsed as Record<string, unknown>;
+    if (typeof obj.baseUrl === "string" && typeof obj.accessCode === "string") {
+      return { baseUrl: obj.baseUrl, accessCode: obj.accessCode };
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+function writeSavedConnection(conn: ApiConnection | null): void {
+  try {
+    if (conn === null) {
+      sessionStorage.removeItem(CONN_STORAGE_KEY);
+    } else {
+      sessionStorage.setItem(CONN_STORAGE_KEY, JSON.stringify(conn));
+    }
+  } catch {
+    // игнорируем
+  }
+}
+
 export function App() {
-  const [setsState, setSetsState] = useState<RequestState<SetSummary[]>>({
+  const initialSavedConn = readSavedConnection();
+
+  const [baseUrlInput, setBaseUrlInput] = useState(
+    initialSavedConn?.baseUrl ?? DEFAULT_API_BASE,
+  );
+  const [accessCodeInput, setAccessCodeInput] = useState(
+    initialSavedConn?.accessCode ?? "",
+  );
+  const [connection, setConnection] = useState<ApiConnection | null>(
+    initialSavedConn,
+  );
+  const [showConnectForm, setShowConnectForm] = useState(
+    initialSavedConn === null,
+  );
+
+  const [connectState, setConnectState] = useState<RequestState<SetSummary[]>>({
     status: "idle",
   });
-  const [setState, setSetState] = useState<RequestState<TrainingSet>>({
-    status: "idle",
-  });
-  const [attemptId, setAttemptId] = useState<string | null>(null);
-  const [attemptCreating, setAttemptCreating] = useState(false);
+  const [activeAttempt, setActiveAttempt] = useState<ServerAttempt | null>(
+    null,
+  );
+  const [activeSetTitle, setActiveSetTitle] = useState<string | null>(null);
+  const [attemptLoading, setAttemptLoading] = useState(false);
   const [attemptError, setAttemptError] = useState<string | null>(null);
 
   const [attempt, dispatch] = useReducer(
@@ -43,8 +94,7 @@ export function App() {
   });
   const [failNext, setFailNext] = useState(false);
 
-  const currentSet = setState.status === "success" ? setState.data : null;
-  const tasks = currentSet?.tasks ?? [];
+  const tasks = activeAttempt?.tasks ?? [];
   const currentTask =
     attempt.status === "in-progress" ? tasks[attempt.currentIndex] : undefined;
   const currentAnswer = currentTask
@@ -65,103 +115,146 @@ export function App() {
     (task) => !isAnswered(attempt.answers.find((a) => a.taskId === task.id)),
   );
 
-  // --- Загрузки ---
-  const loadSetsFlow = useCallback(async () => {
-    setSetsState({ status: "loading" });
-    try {
-      setSetsState({ status: "success", data: await api.loadSets() });
-    } catch (e) {
-      setSetsState({ status: "error", message: errorMessage(e) });
+  const applyServerAttempt = useCallback(
+    async (
+      conn: ApiConnection,
+      serverAttempt: ServerAttempt,
+      availableSets: SetSummary[],
+    ) => {
+      const matchedSet = availableSets.find(
+        (s) => s.id === serverAttempt.setId,
+      );
+      setActiveSetTitle(matchedSet?.title ?? serverAttempt.setId);
+      setActiveAttempt(serverAttempt);
+      writeAttemptRef({
+        baseUrl: conn.baseUrl,
+        setId: serverAttempt.setId,
+        attemptId: serverAttempt.id,
+      });
+
+      dispatch({ type: "reset" });
+      const restoredSaves: Record<string, SaveState> = {};
+      for (const ans of serverAttempt.answers) {
+        dispatch({ type: "answerChanged", answer: ans });
+        restoredSaves[ans.taskId] = {
+          status: "saved",
+          message: "Подтверждено сервером",
+        };
+      }
+      setSaveStates(restoredSaves);
+
+      if (serverAttempt.status === "submitted") {
+        const res = await api.loadResult(conn, serverAttempt.id);
+        dispatch({ type: "submitted" });
+        setResultState({ status: "success", data: res });
+      } else {
+        setResultState({ status: "idle" });
+      }
+    },
+    [],
+  );
+
+  const connectAndSync = useCallback(
+    async (conn: ApiConnection, restoreAttempt: boolean) => {
+      setConnectState({ status: "loading" });
+      setAttemptError(null);
+      try {
+        const catalog = await api.loadAvailableSets(conn);
+        setConnection(conn);
+        writeSavedConnection(conn);
+        setShowConnectForm(false);
+        setConnectState({ status: "success", data: catalog.sets });
+
+        const savedRef = restoreAttempt ? readAttemptRef(conn.baseUrl) : null;
+        const targetAttemptId = restoreAttempt
+          ? (catalog.currentAttemptId ?? savedRef?.attemptId ?? null)
+          : null;
+
+        if (targetAttemptId !== null) {
+          setAttemptLoading(true);
+          try {
+            const loadedAttempt = await api.loadAttempt(conn, targetAttemptId);
+            await applyServerAttempt(conn, loadedAttempt, catalog.sets);
+          } catch (e) {
+            if (e instanceof ApiError && e.status === 404) {
+              clearAttemptRef();
+            }
+            setActiveAttempt(null);
+            setAttemptError(
+              `Не удалось загрузить текущую попытку (${errorMessage(e)}). Новая попытка автоматически не запускалась.`,
+            );
+          } finally {
+            setAttemptLoading(false);
+          }
+        }
+      } catch (e) {
+        setConnectState({ status: "error", message: errorMessage(e) });
+      }
+    },
+    [applyServerAttempt],
+  );
+
+  // Восстановление сессии после обновления страницы (F5)
+  useEffect(() => {
+    if (initialSavedConn !== null) {
+      void connectAndSync(initialSavedConn, true);
     }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // Монтирование: список наборов + восстановление попытки
-  useEffect(() => {
-    let cancelled = false;
-    void loadSetsFlow();
+  const handleConnectSubmit = (event: FormEvent) => {
+    event.preventDefault();
+    const normalizedUrl = baseUrlInput.trim().replace(/\/+$/, "");
+    const trimmedCode = accessCodeInput.trim();
+    const isServerChanged =
+      connection !== null &&
+      connection.baseUrl.trim().replace(/\/+$/, "") !== normalizedUrl;
 
-    const ref = readAttemptRef();
-    if (ref !== null) {
-      setAttemptId(ref.attemptId);
-      void (async () => {
-        setResultState({ status: "loading" });
-        try {
-          const serverAttempt = await api.loadAttempt(ref.attemptId);
-          if (cancelled) return;
-          const loadedSet = await api.loadSet(serverAttempt.setId);
-          if (cancelled) return;
-
-          setSetState({ status: "success", data: loadedSet });
-          dispatch({ type: "reset" });
-
-          const restoredSaves: Record<string, SaveState> = {};
-          for (const ans of serverAttempt.answers) {
-            dispatch({ type: "answerChanged", answer: ans });
-            restoredSaves[ans.taskId] = {
-              status: "saved",
-              message: "Восстановлено с сервера",
-            };
-          }
-          setSaveStates(restoredSaves);
-
-          if (serverAttempt.status === "submitted") {
-            const res = await api.loadResult(serverAttempt.id);
-            if (cancelled) return;
-            dispatch({ type: "submitted" });
-            setResultState({ status: "success", data: res });
-          } else {
-            setResultState({ status: "idle" });
-          }
-        } catch (e) {
-          if (cancelled) return;
-          if (e instanceof ApiError && e.status === 404) {
-            clearAttemptRef();
-            setAttemptId(null);
-          }
-          setResultState({
-            status: "error",
-            message: `${errorMessage(e)} — сохранённая попытка недоступна`,
-          });
-        }
-      })();
-    }
-
-    return () => {
-      cancelled = true;
-    };
-  }, [loadSetsFlow]);
-  // --- Обработчики ---
-  const [selectedSetId, setSelectedSetId] = useState<string | null>(null);
-
-  const handleSelectSet = async (id: string) => {
-    setSelectedSetId(id);
-    setSetState({ status: "loading" });
-    setAttemptId(null);
-    setAttemptError(null);
-    dispatch({ type: "reset" });
-    setSaveStates({});
-    try {
-      setSetState({ status: "success", data: await api.loadSet(id) });
-    } catch (e) {
-      setSetState({ status: "error", message: errorMessage(e) });
-    }
-  };
-
-  const handleStartAttempt = async () => {
-    if (currentSet === null) return;
-    setAttemptCreating(true);
-    setAttemptError(null);
-    try {
-      const created = await api.createAttempt(currentSet.id);
-      writeAttemptRef({ setId: currentSet.id, attemptId: created.id });
-      dispatch({ type: "reset" });
+    if (isServerChanged) {
+      clearAttemptRef();
+      setActiveAttempt(null);
+      setActiveSetTitle(null);
+      setResultState({ status: "idle" });
       setSaveStates({});
       setSubmitRequest({ status: "idle" });
-      setAttemptId(created.id);
+      dispatch({ type: "reset" });
+    }
+
+    void connectAndSync(
+      { baseUrl: normalizedUrl, accessCode: trimmedCode },
+      !isServerChanged,
+    );
+  };
+
+  const handleSwitchServer = () => {
+    clearAttemptRef();
+    writeSavedConnection(null);
+    setConnection(null);
+    setAccessCodeInput("");
+    setConnectState({ status: "idle" });
+    setActiveAttempt(null);
+    setActiveSetTitle(null);
+    setAttemptError(null);
+    setResultState({ status: "idle" });
+    setSaveStates({});
+    setSubmitRequest({ status: "idle" });
+    dispatch({ type: "reset" });
+    setShowConnectForm(true);
+  };
+
+  const handleStartModule = async (summary: SetSummary) => {
+    if (connection === null) return;
+    setAttemptLoading(true);
+    setAttemptError(null);
+    try {
+      const created = await api.createAttempt(connection, summary.id);
+      const sets =
+        connectState.status === "success" ? connectState.data : [summary];
+      await applyServerAttempt(connection, created, sets);
     } catch (e) {
-      setAttemptError(errorMessage(e));
+      setAttemptError(`Не удалось начать модуль: ${errorMessage(e)}`);
     } finally {
-      setAttemptCreating(false);
+      setAttemptLoading(false);
     }
   };
 
@@ -177,13 +270,23 @@ export function App() {
   };
 
   const handleSave = async (task: Task) => {
-    if (attemptId === null) return;
+    if (connection === null || activeAttempt === null) return;
     const answer = attempt.answers.find((a) => a.taskId === task.id);
-    if (answer === undefined) return;
+    if (!isAnswered(answer) || answer === undefined) {
+      setSaveStates((s) => ({
+        ...s,
+        [task.id]: {
+          status: "error",
+          message: "Введите непустой ответ перед сохранением",
+        },
+      }));
+      return;
+    }
+
     const fail = consumeFail();
     setSaveStates((s) => ({ ...s, [task.id]: { status: "saving" } }));
     try {
-      await api.saveAnswer(attemptId, answer, fail);
+      await api.saveAnswer(connection, activeAttempt.id, answer, fail);
       setSaveStates((s) => ({
         ...s,
         [task.id]: {
@@ -200,11 +303,11 @@ export function App() {
   };
 
   const handleClear = async (task: Task) => {
-    if (attemptId === null) return;
+    if (connection === null || activeAttempt === null) return;
     const fail = consumeFail();
     setSaveStates((s) => ({ ...s, [task.id]: { status: "saving" } }));
     try {
-      await api.clearAnswer(attemptId, task.id, fail);
+      await api.clearAnswer(connection, activeAttempt.id, task.id, fail);
       dispatch({ type: "answerRemoved", taskId: task.id });
       setSaveStates((s) => ({
         ...s,
@@ -222,21 +325,25 @@ export function App() {
   };
 
   const handleSubmit = async () => {
-    if (attemptId === null || currentSet === null) return;
+    if (connection === null || activeAttempt === null) return;
     const fail = consumeFail();
     setSubmitRequest({ status: "loading" });
     try {
       let data: AttemptResult;
       try {
-        data = await api.submit(attemptId, fail);
+        data = await api.submit(connection, activeAttempt.id, fail);
       } catch (e) {
         if (e instanceof ApiError && e.status === 409) {
-          data = await api.loadResult(attemptId);
+          data = await api.loadResult(connection, activeAttempt.id);
         } else {
           throw e;
         }
       }
-      writeAttemptRef({ setId: currentSet.id, attemptId });
+      writeAttemptRef({
+        baseUrl: connection.baseUrl,
+        setId: activeAttempt.setId,
+        attemptId: activeAttempt.id,
+      });
       dispatch({ type: "submitted" });
       setResultState({ status: "success", data });
       setSubmitRequest({ status: "idle" });
@@ -260,28 +367,93 @@ export function App() {
     void handleSubmit();
   };
 
-  const handleRestart = () => {
+  const handleBackToModules = () => {
     clearAttemptRef();
+    setActiveAttempt(null);
+    setActiveSetTitle(null);
+    setAttemptError(null);
     setResultState({ status: "idle" });
-    setAttemptId(null);
     setSubmitRequest({ status: "idle" });
     setSaveStates({});
     dispatch({ type: "reset" });
+    if (connection !== null) {
+      void connectAndSync(connection, false);
+    }
   };
+
   // --- Выбор экрана ---
   let content: ReactNode;
-  if (resultState.status === "loading") {
-    content = <p className="screen-note">Загрузка сохранённой попытки…</p>;
+
+  if (showConnectForm || connection === null) {
+    content = (
+      <form className="set-preview" onSubmit={handleConnectSubmit}>
+        <h2>Подключение к серверу тренажёра</h2>
+        <div className="task-form">
+          <label className="task-form-legend" htmlFor="api-base-url">
+            Адрес API
+          </label>
+          <input
+            id="api-base-url"
+            type="text"
+            className="task-form-textarea"
+            style={{ minHeight: "auto" }}
+            value={baseUrlInput}
+            onChange={(e) => setBaseUrlInput(e.target.value)}
+            required
+          />
+        </div>
+        <div className="task-form">
+          <label className="task-form-legend" htmlFor="api-access-code">
+            Код доступа
+          </label>
+          <input
+            id="api-access-code"
+            type="text"
+            className="task-form-textarea"
+            style={{ minHeight: "auto" }}
+            placeholder="Например, DEMO-A6"
+            value={accessCodeInput}
+            onChange={(e) => setAccessCodeInput(e.target.value)}
+            required
+          />
+        </div>
+        {connectState.status === "error" && (
+          <ErrorBanner message={connectState.message} />
+        )}
+        <div className="save-row">
+          <button
+            type="submit"
+            className="review-restart"
+            disabled={connectState.status === "loading"}
+          >
+            {connectState.status === "loading"
+              ? "Подключение…"
+              : "Подключиться"}
+          </button>
+          {connection !== null && (
+            <button
+              type="button"
+              className="nav-button"
+              onClick={() => setShowConnectForm(false)}
+            >
+              Отмена
+            </button>
+          )}
+        </div>
+      </form>
+    );
+  } else if (attemptLoading) {
+    content = <p className="screen-note">Загрузка попытки…</p>;
   } else if (resultState.status === "success") {
     content = (
       <AttemptReview
         tasks={tasks}
         answers={attempt.answers}
         result={resultState.data}
-        onRestart={handleRestart}
+        onRestart={handleBackToModules}
       />
     );
-  } else if (attemptId !== null && currentSet !== null) {
+  } else if (activeAttempt !== null) {
     content = (
       <div className="app-layout">
         <TaskList
@@ -304,7 +476,7 @@ export function App() {
                   type="button"
                   className="nav-button"
                   disabled={
-                    currentAnswer === undefined ||
+                    !isAnswered(currentAnswer) ||
                     currentSave.status === "saving" ||
                     submitRequest.status === "loading"
                   }
@@ -316,7 +488,8 @@ export function App() {
                   type="button"
                   className="nav-button"
                   disabled={
-                    (currentAnswer === undefined && currentSave.status !== "error") ||
+                    (currentAnswer === undefined &&
+                      currentSave.status !== "error") ||
                     currentSave.status === "saving" ||
                     submitRequest.status === "loading"
                   }
@@ -414,82 +587,87 @@ export function App() {
         </div>
       </div>
     );
-  } else if (currentSet !== null) {
+  } else if (connectState.status === "success") {
+    const sets = connectState.data;
     content = (
       <div className="set-preview">
-        <h2>{currentSet.title}</h2>
-        <p>Заданий: {currentSet.tasks.length}</p>
+        <h2>Доступные модули</h2>
         {attemptError !== null && (
           <ErrorBanner
-            message={`Не удалось создать попытку: ${attemptError}`}
-            onRetry={() => void handleStartAttempt()}
+            message={attemptError}
+            onDismiss={() => setAttemptError(null)}
           />
         )}
-        <button
-          type="button"
-          className="review-restart"
-          disabled={attemptCreating}
-          onClick={() => void handleStartAttempt()}
-        >
-          {attemptCreating ? "Создание…" : "Начать попытку"}
-        </button>
+        {sets.length === 0 ? (
+          <p className="screen-note">Нет доступных модулей для этого кода.</p>
+        ) : (
+          <ul className="set-list" style={{ maxWidth: "100%" }}>
+            {sets.map((s) => (
+              <li key={s.id} className="review-item">
+                <p className="review-item-question">{s.title}</p>
+                <p className="module-count">Заданий: {s.taskCount}</p>
+                <div className="save-row">
+                  <button
+                    type="button"
+                    className="review-restart"
+                    onClick={() => void handleStartModule(s)}
+                  >
+                    Начать модуль
+                  </button>
+                </div>
+              </li>
+            ))}
+          </ul>
+        )}
       </div>
     );
-  } else if (setState.status === "loading") {
-    content = <p className="screen-note">Загрузка набора…</p>;
-  } else if (setState.status === "error") {
-    content = (
-      <ErrorBanner
-        message={`Не удалось загрузить набор: ${setState.message}`}
-        onRetry={() => {
-          if (selectedSetId !== null) void handleSelectSet(selectedSetId);
-        }}
-      />
-    );
-  } else if (setsState.status === "loading" || setsState.status === "idle") {
-    content = <p className="screen-note">Загрузка списка наборов…</p>;
-  } else if (setsState.status === "error") {
-    content = (
-      <ErrorBanner
-        message={`Не удалось загрузить список наборов: ${setsState.message}`}
-        onRetry={() => void loadSetsFlow()}
-      />
-    );
+  } else if (connectState.status === "loading") {
+    content = <p className="screen-note">Загрузка списка модулей…</p>;
   } else {
     content = (
-      <div className="set-preview">
-        <h2>Наборы с сервера</h2>
-        <ul className="set-list">
-          {setsState.data.map((s) => (
-            <li key={s.id}>
-              <button
-                type="button"
-                className="nav-button"
-                onClick={() => void handleSelectSet(s.id)}
-              >
-                {s.title}
-              </button>
-            </li>
-          ))}
-        </ul>
-      </div>
+      <ErrorBanner
+        message={
+          connectState.status === "error"
+            ? connectState.message
+            : "Не удалось загрузить список модулей"
+        }
+        onRetry={() => void connectAndSync(connection, true)}
+      />
     );
   }
 
   return (
     <div className="app">
       <header className="module-header">
-        <h1 className="module-title">{currentSet?.title ?? "Тренажёр"}</h1>
-        <p className="module-count">
-          {attemptId !== null ? `Попытка: ${attemptId}` : "Попытка не создана"}
-        </p>
+        <div
+          style={{
+            display: "flex",
+            justifyContent: "space-between",
+            alignItems: "center",
+            gap: "12px",
+            flexWrap: "wrap",
+          }}
+        >
+          <div>
+            <h1 className="module-title">{activeSetTitle ?? "Тренажёр"}</h1>
+            <p className="module-count">
+              {connection !== null
+                ? `Сервер: ${connection.baseUrl}`
+                : "Не подключено"}
+              {activeAttempt !== null ? ` · Попытка: ${activeAttempt.id}` : ""}
+            </p>
+          </div>
+          {connection !== null && (
+            <button
+              type="button"
+              className="nav-button"
+              onClick={handleSwitchServer}
+            >
+              Сменить сервер
+            </button>
+          )}
+        </div>
       </header>
-      {resultState.status === "error" && (
-        <ErrorBanner
-          message={resultState.message}
-          onDismiss={() => setResultState({ status: "idle" })}
-        />
-      )}
       {content}
     </div>
   );
