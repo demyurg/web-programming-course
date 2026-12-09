@@ -1,44 +1,31 @@
-import { fetchAttempt, fetchResult, HttpError, loadModule } from "./api/trainerApi";
+import { fetchCatalogAttempt, fetchResult, type ApiConfig, type CatalogAttempt, type ModuleSummary } from "./api/trainerApi";
 import type { Attempt, Result } from "./attempt";
 import type { TrainingSet } from "./domain";
 
-const attemptIdKey = "web-programming-course:trainer:attemptId";
+export type Session = { set: TrainingSet; attempt: Attempt | null; result: Result | null; notice: string | null };
 
-export type Session = {
-  set: TrainingSet;
-  attempt: Attempt | null;
-  result: Result | null;
-  notice: string | null;
-};
-
-export async function loadSession(): Promise<Session | null> {
-  const set = await loadModule();
-  if (!set) return null;
-
-  let attemptId: string | null;
-  try {
-    attemptId = window.localStorage.getItem(attemptIdKey);
-  } catch {
-    return { set, attempt: null, result: null, notice: "Хранилище браузера недоступно. Восстановить попытку нельзя." };
+export async function loadSession(config: ApiConfig, modules: ModuleSummary[], currentAttemptId: string | null, selectedId: string): Promise<Session> {
+  if (currentAttemptId) {
+    let saved: CatalogAttempt;
+    try {
+      saved = await fetchCatalogAttempt(config, currentAttemptId);
+    } catch (error) {
+      throw new Error(`Не удалось прочитать текущую попытку. Новая попытка не создавалась. ${error instanceof Error ? error.message : ""}`);
+    }
+    const module = modules.find(({ id }) => id === saved.setId);
+    const set = { id: saved.setId, title: module?.title ?? "Текущая попытка", tasks: saved.tasks };
+    const result = saved.status === "submitted" ? await fetchResult(config, set, saved.id) : null;
+    return { set, attempt: saved, result, notice: "Подтверждённая попытка восстановлена с сервера." };
   }
-  if (!attemptId || !/^[A-Za-z0-9_-]+$/.test(attemptId)) {
-    return { set, attempt: null, result: null, notice: "Нет сохранённого идентификатора. Восстановить попытку нельзя." };
-  }
-
-  let attempt: Attempt;
-  try {
-    attempt = await fetchAttempt(set, attemptId);
-  } catch (error) {
-    if (!(error instanceof HttpError) || error.status !== 404) throw error;
-    return { set, attempt: null, result: null, notice: "Сохранённая попытка больше не найдена на сервере. Начните новую попытку." };
-  }
-  const result = attempt.status === "submitted" ? await fetchResult(set, attempt.id) : null;
-  return { set, attempt, result, notice: "Подтверждённая попытка восстановлена с сервера." };
+  const module = modules.find(({ id }) => id === selectedId);
+  if (!module) return { set: { id: "", title: "", tasks: [] }, attempt: null, result: null, notice: "Нет доступных модулей." };
+  return { set: { id: module.id, title: module.title, tasks: [] }, attempt: null, result: null, notice: null };
 }
 
-export function storeAttemptId(attemptId: string): boolean {
+export function storeAttemptId(attemptId: string, config: ApiConfig): boolean {
   try {
-    window.localStorage.setItem(attemptIdKey, attemptId);
+    window.localStorage.setItem("web-programming-course:trainer:attemptId", attemptId);
+    window.localStorage.setItem("web-programming-course:trainer:server", config.baseUrl);
     return true;
   } catch {
     return false;

@@ -80,3 +80,10 @@ button:disabled { opacity: .45; cursor: default; }
 .warning h2, .review h2 { margin-top: 0; font-size: 21px; }
 .review-item { padding: 16px 0; border-top: 1px solid #e2e5de; }
 .review-answer { white-space: pre-wrap; overflow-wrap: anywhere; }
+.connection-panel, .module-picker { margin-top: 24px; padding: 24px; border: 1px solid #d5dad1; border-radius: 14px; background: #fff; }
+.connection-panel h1 { font-size: 24px; margin: 0 0 18px; }
+.connection-panel label, .module-picker label { display: block; font-weight: 600; margin: 14px 0 6px; }
+.connection-panel input, .module-picker select { width: 100%; max-width: 520px; font: inherit; border: 1px solid #aebbb0; border-radius: 8px; padding: 10px 12px; background: #fff; }
+.connection-panel button, .module-picker .primary-button { margin-top: 18px; }
+.module-picker h2 { margin-top: 0; font-size: 21px; }
+.module-picker p { margin: 12px 0 0; color: #52665b; }

@@ -1,10 +1,11 @@
 import type { Answer, Task, TrainingSet } from "../domain";
 import type { Attempt, Result, ResultItem } from "../attempt";
 
-const baseUrl = "http://localhost:3001/api";
 const requestTimeoutMs = 10_000;
 
-type ModuleSummary = { id: string; title: string; taskCount: number };
+export type ApiConfig = { baseUrl: string; accessCode: string };
+export type ModuleSummary = { id: string; title: string; taskCount: number };
+export type AvailableCatalog = { sets: ModuleSummary[]; currentAttemptId: string | null };
 
 export class HttpError extends Error {
   constructor(readonly status: number, message: string) {
@@ -75,16 +76,18 @@ function isResult(value: unknown, attemptId: string, tasks: Task[]): value is Re
     value.items.every(({ taskId }) => tasks.some(({ id }) => id === taskId));
 }
 
-async function request<T>(path: string, decode: (value: unknown) => value is T, method = "GET", body?: object): Promise<T> {
+export async function request<T>(config: ApiConfig, path: string, decode: (value: unknown) => value is T, method = "GET", body?: object): Promise<T> {
   let response: Response;
+  const baseUrl = `${config.baseUrl.replace(/\/+$/, "")}/api`;
   try {
     response = await fetch(baseUrl + path, {
       method,
       signal: AbortSignal.timeout(requestTimeoutMs),
-      ...(body === undefined ? {} : {
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(body),
-      }),
+      headers: {
+        ...(body === undefined ? {} : { "Content-Type": "application/json" }),
+        ...(config.accessCode ? { "X-Access-Code": config.accessCode } : {}),
+      },
+      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
     });
   } catch (error) {
     if (error instanceof DOMException && error.name === "TimeoutError") {
@@ -107,43 +110,60 @@ function attemptPath(attemptId: string) {
   return `/attempts/${encodeURIComponent(attemptId)}`;
 }
 
-export async function loadModule(): Promise<TrainingSet | undefined> {
-  const modules = await request("/sets", (value): value is ModuleSummary[] =>
-    Array.isArray(value) && value.every(isModuleSummary));
-  const moduleId = modules[0]?.id;
-  if (moduleId === undefined) return;
-  return request(`/sets/${encodeURIComponent(moduleId)}`, (value): value is TrainingSet =>
-    isTrainingSet(value) && value.id === moduleId);
+export async function getAvailableSets(config: ApiConfig): Promise<AvailableCatalog> {
+  return request(config, "/available-sets", (value): value is AvailableCatalog =>
+    isObject(value) && Array.isArray(value.sets) && value.sets.every(isModuleSummary) &&
+    (value.currentAttemptId === null || isId(value.currentAttemptId)));
 }
 
-export function createAttempt(set: TrainingSet) {
-  return request("/attempts", (value): value is Attempt =>
+export type CatalogAttempt = Attempt & { tasks: Task[] };
+
+function isCatalogAttempt(value: unknown, expectedId?: string): value is CatalogAttempt {
+  return isObject(value) && isId(value.id) && (expectedId === undefined || value.id === expectedId) &&
+    isId(value.setId) && Array.isArray(value.tasks) && value.tasks.every(isTask) &&
+    new Set(value.tasks.map(({ id }) => id)).size === value.tasks.length &&
+    (value.status === "in-progress" || value.status === "submitted") &&
+    Array.isArray(value.answers) && value.answers.every((answer) => isAnswer(answer, value.tasks as Task[])) &&
+    new Set(value.answers.map(({ taskId }) => taskId)).size === value.answers.length;
+}
+
+export function fetchCatalogAttempt(config: ApiConfig, attemptId: string) {
+  return request(config, attemptPath(attemptId), (value): value is CatalogAttempt => isCatalogAttempt(value, attemptId));
+}
+
+export function createCatalogAttempt(config: ApiConfig, setId: string) {
+  return request(config, "/attempts", (value): value is CatalogAttempt =>
+    isCatalogAttempt(value) && value.setId === setId && value.status === "in-progress", "POST", { setId });
+}
+
+export function createAttempt(config: ApiConfig, set: TrainingSet) {
+  return request(config, "/attempts", (value): value is Attempt =>
     isAttempt(value, set) && value.status === "in-progress" && value.answers.length === 0, "POST", { setId: set.id });
 }
 
-export function fetchAttempt(set: TrainingSet, attemptId: string) {
-  return request(attemptPath(attemptId), (value): value is Attempt => isAttempt(value, set, attemptId));
+export function fetchAttempt(config: ApiConfig, set: TrainingSet, attemptId: string) {
+  return request(config, attemptPath(attemptId), (value): value is Attempt => isAttempt(value, set, attemptId));
 }
 
-export function saveAnswer(set: TrainingSet, attemptId: string, answer: Answer) {
-  return request(`${attemptPath(attemptId)}/answers/${encodeURIComponent(answer.taskId)}`,
+export function saveAnswer(config: ApiConfig, set: TrainingSet, attemptId: string, answer: Answer) {
+  return request(config, `${attemptPath(attemptId)}/answers/${encodeURIComponent(answer.taskId)}`,
     (value): value is Attempt => isAttempt(value, set, attemptId) && value.status === "in-progress" &&
       value.answers.some((saved) => saved.taskId === answer.taskId && (saved.kind === "short-text"
         ? answer.kind === "short-text" && saved.text === answer.text
         : answer.kind === "single-choice" && saved.optionId === answer.optionId)), "PUT", answer);
 }
 
-export function clearAnswer(set: TrainingSet, attemptId: string, taskId: string) {
-  return request(`${attemptPath(attemptId)}/answers/${encodeURIComponent(taskId)}`,
+export function clearAnswer(config: ApiConfig, set: TrainingSet, attemptId: string, taskId: string) {
+  return request(config, `${attemptPath(attemptId)}/answers/${encodeURIComponent(taskId)}`,
     (value): value is Attempt => isAttempt(value, set, attemptId) && value.status === "in-progress" &&
       !value.answers.some((answer) => answer.taskId === taskId), "DELETE");
 }
 
-export function submitAttempt(set: TrainingSet, attemptId: string) {
-  return request(`${attemptPath(attemptId)}/submit`, (value): value is Result =>
+export function submitAttempt(config: ApiConfig, set: TrainingSet, attemptId: string) {
+  return request(config, `${attemptPath(attemptId)}/submit`, (value): value is Result =>
     isResult(value, attemptId, set.tasks), "POST", {});
 }
 
-export function fetchResult(set: TrainingSet, attemptId: string) {
-  return request(`${attemptPath(attemptId)}/result`, (value): value is Result => isResult(value, attemptId, set.tasks));
+export function fetchResult(config: ApiConfig, set: TrainingSet, attemptId: string) {
+  return request(config, `${attemptPath(attemptId)}/result`, (value): value is Result => isResult(value, attemptId, set.tasks));
 }

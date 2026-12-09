@@ -1,9 +1,10 @@
 import { useRef, useState } from "react";
 import * as api from "../api/trainerApi";
+import type { ApiConfig } from "../api/trainerApi";
 import { isFilled, projectAttempt, updateInput } from "../attempt";
 import type { Answer } from "../domain";
-import { storeAttemptId } from "../session";
 import type { Session } from "../session";
+import { storeAttemptId } from "../session";
 import AttemptReview from "./AttemptReview";
 import TaskCard from "./TaskCard";
 import TaskList from "./TaskList";
@@ -21,7 +22,7 @@ const operationLabels = {
   submit: "отправить попытку",
 };
 
-export default function AttemptView({ session }: { session: Session }) {
+export default function AttemptView({ session, config, onAttemptChange }: { session: Session; config: ApiConfig; onAttemptChange: () => void }) {
   const { set } = session;
   const [attempt, setAttempt] = useState(session.attempt);
   const [result, setResult] = useState(session.result);
@@ -42,24 +43,24 @@ export default function AttemptView({ session }: { session: Session }) {
     setNotice(null);
     try {
       if (operation.kind === "start") {
-        const created = await api.createAttempt(set);
-        const saved = storeAttemptId(created.id);
+        const created = await api.createCatalogAttempt(config, set.id);
+        const saved = storeAttemptId(created.id, config);
         setAttempt(created);
         setResult(null);
         setEdits(new Map());
-        selectTask(tasks[0]?.id);
+        selectTask(created.tasks[0]?.id);
         setNotice(saved
           ? "Попытка создана на сервере."
           : "Попытка создана, но идентификатор сохранить не удалось. Восстановление недоступно.");
       } else if (operation.kind === "submit") {
-        const submitted = await api.submitAttempt(set, operation.attemptId);
+        const submitted = await api.submitAttempt(config, set, operation.attemptId);
         setAttempt((current) => current && { ...current, status: "submitted" });
         setResult(submitted);
         setNotice("Сервер подтвердил отправку попытки.");
       } else {
         const updated = operation.kind === "save"
-          ? await api.saveAnswer(set, operation.attemptId, operation.answer)
-          : await api.clearAnswer(set, operation.attemptId, operation.taskId);
+          ? await api.saveAnswer(config, set, operation.attemptId, operation.answer)
+          : await api.clearAnswer(config, set, operation.attemptId, operation.taskId);
         const taskId = operation.kind === "save" ? operation.answer.taskId : operation.taskId;
         setAttempt(updated);
         setEdits((current) => {
