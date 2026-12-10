@@ -340,3 +340,92 @@ button.primary {
 .review + .nav {
   margin-top: 16px;
 }
+
+/* ---- A5: сеть, подтверждение сервера, результат ---- */
+
+.card-actions {
+  display: flex;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.card-actions button.primary {
+  margin-left: 0;
+}
+
+.request-status {
+  min-height: 1.4em;
+  margin: 0 0 12px;
+  color: #9aa3b5;
+}
+
+.notice {
+  margin-bottom: 20px;
+  padding: 14px 16px;
+  border: 1px solid #e5646e;
+  border-radius: 10px;
+  background: #2b1d22;
+}
+
+.notice p {
+  margin: 0 0 10px;
+}
+
+.notice-actions {
+  display: flex;
+  gap: 10px;
+}
+
+.notice-actions button {
+  padding: 8px 16px;
+  border: 1px solid #343b4f;
+  border-radius: 10px;
+  background: #232837;
+  color: #e8eaf0;
+  font: inherit;
+  cursor: pointer;
+}
+
+.notice-actions button.primary {
+  margin-left: 0;
+}
+
+.notice-actions button:disabled,
+.nav button:disabled,
+.card > button:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+.sync-state {
+  margin: 12px 0 0;
+  font-size: 14px;
+}
+
+.sync-synced {
+  color: #6fcf97;
+}
+
+.sync-unsaved {
+  color: #f5b942;
+}
+
+.sync-empty {
+  color: #9aa3b5;
+}
+
+.result {
+  margin-top: 20px;
+}
+
+.result-item p {
+  margin: 6px 0 0;
+}
+
+.result-correct strong {
+  color: #6fcf97;
+}
+
+.result-incorrect strong {
+  color: #e5646e;
+}
