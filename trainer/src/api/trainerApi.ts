@@ -1,6 +1,9 @@
-import type { Answer, TrainingSet } from "../domain";
+import type { Answer, Task } from "../domain";
 
-const API = "http://localhost:3001";
+export type Connection = {
+  baseUrl: string;
+  accessCode: string;
+};
 
 export class ApiError extends Error {
   status: number;
@@ -20,6 +23,7 @@ export type SetSummary = {
 export type ServerAttempt = {
   id: string;
   setId: string;
+  tasks: Task[];
   status: "in-progress" | "submitted";
   answers: Answer[];
 };
@@ -41,67 +45,63 @@ export type AttemptResult = {
 };
 
 async function request<T>(
+  connection: Connection,
   path: string,
-  method: string,
-  body: unknown,
-  demoFail: boolean,
+  method = "GET",
+  body?: unknown,
+  demoFail = false,
 ): Promise<T> {
-  const headers: Record<string, string> = {};
+  const headers: Record<string, string> = { "X-Access-Code": connection.accessCode };
   if (body !== undefined) headers["Content-Type"] = "application/json";
   if (demoFail) headers["X-Demo-Fail"] = "1";
 
   let response: Response;
   try {
-    response = await fetch(API + path, {
+    response = await fetch(connection.baseUrl + path, {
       method,
       headers,
+      redirect: "error",
       body: body === undefined ? undefined : JSON.stringify(body),
     });
   } catch {
-    throw new ApiError(0, "Нет соединения с сервером");
+    throw new ApiError(0, "Нет соединения. Проверьте адрес API и доступность сервера.");
   }
 
   if (!response.ok) {
-    let message = `Ошибка сервера (${response.status})`;
+    let message = "Ошибка запроса";
     try {
       const data = await response.json();
       if (data?.error?.message) message = data.error.message;
     } catch {}
-    throw new ApiError(response.status, message);
+    throw new ApiError(response.status, `HTTP ${response.status}: ${message}`);
   }
 
   return response.json() as Promise<T>;
 }
 
-export function getSets(demoFail: boolean) {
-  return request<SetSummary[]>("/api/sets", "GET", undefined, demoFail);
-}
-
-export function getSet(id: string, demoFail: boolean) {
-  return request<TrainingSet>(`/api/sets/${id}`, "GET", undefined, demoFail);
-}
-
-export function createAttempt(setId: string, demoFail: boolean) {
-  return request<ServerAttempt>(
-    "/api/attempts",
-    "POST",
-    { setId },
-    demoFail,
+export function getAvailableSets(connection: Connection) {
+  return request<{ sets: SetSummary[]; currentAttemptId: string | null }>(
+    connection, "/api/available-sets",
   );
 }
 
-export function getAttempt(id: string, demoFail: boolean) {
-  return request<ServerAttempt>(
-    `/api/attempts/${id}`,
-    "GET",
-    undefined,
-    demoFail,
-  );
+export function createAttempt(connection: Connection, setId: string) {
+  return request<ServerAttempt>(connection, "/api/attempts", "POST", { setId });
 }
 
-export function putAnswer(attemptId: string, answer: Answer, demoFail: boolean) {
+export function getAttempt(connection: Connection, id: string) {
+  return request<ServerAttempt>(connection, `/api/attempts/${encodeURIComponent(id)}`);
+}
+
+export function putAnswer(
+  connection: Connection,
+  attemptId: string,
+  answer: Answer,
+  demoFail: boolean,
+) {
   return request<ServerAttempt>(
-    `/api/attempts/${attemptId}/answers/${answer.taskId}`,
+    connection,
+    `/api/attempts/${encodeURIComponent(attemptId)}/answers/${encodeURIComponent(answer.taskId)}`,
     "PUT",
     answer,
     demoFail,
@@ -109,32 +109,37 @@ export function putAnswer(attemptId: string, answer: Answer, demoFail: boolean) 
 }
 
 export function deleteAnswer(
+  connection: Connection,
   attemptId: string,
   taskId: string,
   demoFail: boolean,
 ) {
   return request<ServerAttempt>(
-    `/api/attempts/${attemptId}/answers/${taskId}`,
+    connection,
+    `/api/attempts/${encodeURIComponent(attemptId)}/answers/${encodeURIComponent(taskId)}`,
     "DELETE",
     undefined,
     demoFail,
   );
 }
 
-export function submitAttempt(attemptId: string, demoFail: boolean) {
+export function submitAttempt(
+  connection: Connection,
+  attemptId: string,
+  demoFail: boolean,
+) {
   return request<AttemptResult>(
-    `/api/attempts/${attemptId}/submit`,
+    connection,
+    `/api/attempts/${encodeURIComponent(attemptId)}/submit`,
     "POST",
     {},
     demoFail,
   );
 }
 
-export function getResult(attemptId: string, demoFail: boolean) {
+export function getResult(connection: Connection, attemptId: string) {
   return request<AttemptResult>(
-    `/api/attempts/${attemptId}/result`,
-    "GET",
-    undefined,
-    demoFail,
+    connection,
+    `/api/attempts/${encodeURIComponent(attemptId)}/result`,
   );
 }

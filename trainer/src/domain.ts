@@ -69,7 +69,7 @@ export function isAnswered(answer: Answer | undefined): boolean {
     : answer.text.trim().length > 0;
 }
 
-export function countProgress(set: TrainingSet, answers: Answer[]): Progress {
+export function countProgress(set: Pick<TrainingSet, "tasks">, answers: Answer[]): Progress {
   const filled = set.tasks.filter((task) =>
     isAnswered(findAnswer(answers, task.id)),
   ).length;

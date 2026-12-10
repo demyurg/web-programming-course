@@ -21,7 +21,7 @@ export type AttemptAction =
   | { type: "submitted" }
   | { type: "restarted" };
 
-function replaceByTaskId(answers: Answer[], next: Answer): Answer[] {
+export function replaceByTaskId(answers: Answer[], next: Answer): Answer[] {
   return [
     ...answers.filter((item) => item.taskId !== next.taskId),
     next,

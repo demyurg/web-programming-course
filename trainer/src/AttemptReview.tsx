@@ -10,7 +10,6 @@ type AttemptReviewProps = {
   onClear: (taskId: string) => void;
   onBack: () => void;
   onFinish: () => void;
-  onRestart: () => void;
 };
 
 function formatAnswer(task: Task, answer: Answer | undefined): string {
@@ -42,7 +41,6 @@ export function AttemptReview({
   onClear,
   onBack,
   onFinish,
-  onRestart,
 }: AttemptReviewProps) {
   return (
     <>
@@ -89,22 +87,16 @@ export function AttemptReview({
           );
         })}
       </ul>
-      <p>
-        {canEdit ? (
-          <>
-            <button type="button" disabled={busy} onClick={onBack}>
-              К заданиям
-            </button>{" "}
-            <button type="button" disabled={busy} onClick={onFinish}>
-              Завершить
-            </button>
-          </>
-        ) : (
-          <button type="button" disabled={busy} onClick={onRestart}>
-            Новая попытка
+      {canEdit ? (
+        <p>
+          <button type="button" disabled={busy} onClick={onBack}>
+            К заданиям
+          </button>{" "}
+          <button type="button" disabled={busy} onClick={onFinish}>
+            Завершить
           </button>
-        )}
-      </p>
+        </p>
+      ) : null}
     </>
   );
 }
