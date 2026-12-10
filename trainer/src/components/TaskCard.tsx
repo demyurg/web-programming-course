@@ -1,86 +1,35 @@
-import type { Answer, Task } from "../domain";
+import type { Task } from "../domain/domain.js";
 
-type Props = {
+type TaskCardProps = {
   task: Task;
-  answer?: Answer;
-  onAnswerChange?: (answer: Answer) => void;
-  onAnswerClear?: () => void;
-  readOnly?: boolean;
-  disabled?: boolean;
-  pending?: boolean;
 };
 
-export function TaskCard({
-  task,
-  answer,
-  onAnswerChange,
-  onAnswerClear,
-  readOnly = false,
-  disabled = false,
-  pending = false,
-}: Props) {
-  const selectedOptionId =
-    answer?.kind === "single-choice" ? answer.optionId : undefined;
-  const shortTextValue = answer?.kind === "short-text" ? answer.text : "";
-
+export default function TaskCard({ task }: TaskCardProps) {
   return (
-    <article className="task-card">
-      <p>Тема: {task.topic}</p>
-      <h2>{task.prompt}</h2>
-      {task.code !== undefined && <pre>{task.code}</pre>}
+    <article style={{ border: "1px solid #ddd", padding: "1rem", borderRadius: "8px" }}>
+      <h3>{task.topic}</h3>
+      <p>{task.prompt}</p>
+
+      {task.code && (
+        <pre style={{ background: "#f5f5f5", padding: "0.75rem", overflowX: "auto" }}>
+          {task.code}
+        </pre>
+      )}
 
       {task.kind === "single-choice" ? (
-        <div>
+        <ul style={{ listStyle: "none", padding: 0 }}>
           {task.options.map((opt) => (
-            <label key={opt.id} style={{ display: "block" }}>
-              <input
-                type="radio"
-                name={task.id}
-                value={opt.id}
-                checked={selectedOptionId === opt.id}
-                disabled={readOnly || disabled}
-                onChange={() => {
-                  if (readOnly || disabled || !onAnswerChange) return;
-                  onAnswerChange({
-                    taskId: task.id,
-                    kind: "single-choice",
-                    optionId: opt.id,
-                  });
-                }}
-              />
-              {opt.label}
-            </label>
+            <li key={opt.id} style={{ marginBottom: "0.5rem" }}>
+              <label>
+                <input type="radio" name={`option-${task.id}`} value={opt.id} disabled />
+                {" "}{opt.label}
+              </label>
+            </li>
           ))}
-        </div>
+        </ul>
       ) : (
-        <textarea
-          value={shortTextValue}
-          disabled={readOnly || disabled}
-          rows={4}
-          placeholder="Введите ответ..."
-          onChange={(e) => {
-            if (readOnly || disabled || !onAnswerChange) return;
-            onAnswerChange({
-              taskId: task.id,
-              kind: "short-text",
-              text: e.target.value,
-            });
-          }}
-        />
+        <p><em>Это задание с текстовым ответом</em></p>
       )}
-
-      {!readOnly && onAnswerClear && (
-        <button
-          type="button"
-          onClick={onAnswerClear}
-          disabled={disabled || answer === undefined}
-          style={{ marginTop: "0.5rem" }}
-        >
-          Очистить ответ
-        </button>
-      )}
-
-      {pending && <p style={{ color: "#a60" }}>Не подтверждено сервером</p>}
     </article>
   );
 }
