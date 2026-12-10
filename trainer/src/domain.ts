@@ -46,11 +46,22 @@ export type TrainingSetSummary = {
   taskCount: number;
 };
 
+export type AvailableSetsResponse = {
+  sets: TrainingSetSummary[];
+  currentAttemptId: string | null;
+};
+
+export type ApiConnection = {
+  baseUrl: string;
+  accessCode: string;
+};
+
 export type AttemptStatus = "in-progress" | "submitted";
 
 export type ServerAttempt = {
   id: string;
   setId: string;
+  tasks: Task[];
   status: AttemptStatus;
   answers: Answer[];
 };

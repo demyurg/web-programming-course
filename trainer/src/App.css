@@ -476,4 +476,69 @@ h1 {
   .sync-badge {
     margin-left: 0;
   }
+
+  .header-bar {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 16px;
+}
+
+.connect-card {
+  max-width: 560px;
+}
+
+.connect-form {
+  display: grid;
+  gap: 16px;
+  margin-top: 20px;
+}
+
+.field-group {
+  display: grid;
+  gap: 6px;
+}
+
+.field-group label {
+  font-weight: bold;
+}
+
+.field-group input {
+  width: 100%;
+  padding: 10px 12px;
+  border: 1px solid #c9d1de;
+  border-radius: 10px;
+  font: inherit;
+}
+
+.module-list {
+  display: grid;
+  gap: 10px;
+  margin-top: 12px;
+}
+
+.module-option {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 14px;
+  border: 1px solid #e0e5ed;
+  border-radius: 12px;
+  cursor: pointer;
+}
+
+.module-option:hover {
+  border-color: #8ba8d4;
+}
+
+.module-title {
+  flex: 1;
+  font-weight: bold;
+}
+
+.module-count {
+  color: #68758a;
+  font-size: 14px;
+}
 }
