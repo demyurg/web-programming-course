@@ -1,8 +1,8 @@
 // Обращения к учебному API и проверка того, что пришло из сети.
 // Данные извне не считаются правильными: каждый ответ проверяется перед использованием.
-import type { Answer, ChoiceOption, Task, TrainingSet } from "../domain";
-import { ApiError, requestJson } from "./http";
-import type { AttemptResult, ResultItem, ResultItemStatus, ServerAttempt } from "./types";
+import type { Answer, ChoiceOption, Task } from "../domain";
+import { ApiError, requestJson, type ApiConnection } from "./http";
+import type { AttemptResult, ResultItem, ResultItemStatus, ServerAttempt, AvailableSets } from "./types";
 
 type Rec = Record<string, unknown>;
 
@@ -47,15 +47,6 @@ function parseTask(value: unknown, where: string): Task {
   return bad(`${where}.kind`);
 }
 
-function parseSet(value: unknown): TrainingSet {
-  if (!isRecord(value)) return bad("set");
-  return {
-    id: str(value, "id", "set"),
-    title: str(value, "title", "set"),
-    tasks: list(value.tasks, "set.tasks").map((item, i) => parseTask(item, `set.tasks[${i}]`)),
-  };
-}
-
 function parseAnswer(value: unknown, where: string): Answer {
   if (!isRecord(value)) return bad(where);
   const taskId = str(value, "taskId", where);
@@ -75,6 +66,7 @@ function parseAttempt(value: unknown): ServerAttempt {
   return {
     id: str(value, "id", "attempt"),
     setId: str(value, "setId", "attempt"),
+    tasks: list(value.tasks, "attempt.tasks").map((item, i) => parseTask(item, `attempt.tasks[${i}]`)),
     status,
     answers: list(value.answers, "attempt.answers").map((item, i) =>
       parseAnswer(item, `attempt.answers[${i}]`),
@@ -121,45 +113,59 @@ function parseResult(value: unknown): AttemptResult {
   };
 }
 
+function checkedAttempt(value: unknown, attemptId: string): ServerAttempt {
+  const attempt = parseAttempt(value);
+  if (attempt.id !== attemptId) return bad("attempt.id");
+  return attempt;
+}
+
+function checkedResult(value: unknown, attemptId: string): AttemptResult {
+  const result = parseResult(value);
+  if (result.attemptId !== attemptId) return bad("result.attemptId");
+  return result;
+}
+
 // ---- Операции API ----
 
-/** Первый модуль из списка: GET /api/sets, затем GET /api/sets/:id. */
-export async function loadTrainingSet(): Promise<TrainingSet> {
-  const summaries = list(await requestJson("GET", "/api/sets"), "sets");
-  const first = summaries[0];
-  if (!isRecord(first)) throw new ApiError("invalid-response", "Сервер не вернул ни одного модуля.");
-  const setId = str(first, "id", "sets[0]");
-  return parseSet(await requestJson("GET", `/api/sets/${encodeURIComponent(setId)}`));
+/** Каталог содержит только метаданные, задания приходят в Attempt. */
+export async function loadAvailableSets(connection: ApiConnection): Promise<AvailableSets> {
+  const value = await requestJson(connection, "GET", "/api/available-sets");
+  if (!isRecord(value)) return bad("available-sets");
+  const currentAttemptId = value.currentAttemptId;
+  if (currentAttemptId !== null && typeof currentAttemptId !== "string") return bad("currentAttemptId");
+  const sets = list(value.sets, "sets").map((item, i) => {
+    if (!isRecord(item)) return bad(`sets[${i}]`);
+    const taskCount = item.taskCount;
+    if (typeof taskCount !== "number" || !Number.isInteger(taskCount) || taskCount < 0) return bad("taskCount");
+    return { id: str(item, "id", "set"), title: str(item, "title", "set"), taskCount };
+  });
+  return { sets, currentAttemptId };
 }
 
-export async function createAttempt(setId: string): Promise<ServerAttempt> {
-  return parseAttempt(await requestJson("POST", "/api/attempts", { setId }));
+export async function createAttempt(connection: ApiConnection, setId: string): Promise<ServerAttempt> {
+  return parseAttempt(await requestJson(connection, "POST", "/api/attempts", { setId }));
 }
 
-export async function fetchAttempt(attemptId: string): Promise<ServerAttempt> {
-  return parseAttempt(await requestJson("GET", `/api/attempts/${encodeURIComponent(attemptId)}`));
+export async function fetchAttempt(connection: ApiConnection, attemptId: string): Promise<ServerAttempt> {
+  return checkedAttempt(await requestJson(connection, "GET", `/api/attempts/${encodeURIComponent(attemptId)}`), attemptId);
 }
 
 /** PUT заменяет ответ на то же задание. Тело — ровно Answer из контракта. */
-export async function saveAnswer(attemptId: string, answer: Answer): Promise<ServerAttempt> {
+export async function saveAnswer(connection: ApiConnection, attemptId: string, answer: Answer): Promise<ServerAttempt> {
   const path = `/api/attempts/${encodeURIComponent(attemptId)}/answers/${encodeURIComponent(answer.taskId)}`;
-  return parseAttempt(await requestJson("PUT", path, answer));
+  return checkedAttempt(await requestJson(connection, "PUT", path, answer), attemptId);
 }
 
-export async function removeAnswer(attemptId: string, taskId: string): Promise<ServerAttempt> {
+export async function removeAnswer(connection: ApiConnection, attemptId: string, taskId: string): Promise<ServerAttempt> {
   const path = `/api/attempts/${encodeURIComponent(attemptId)}/answers/${encodeURIComponent(taskId)}`;
-  return parseAttempt(await requestJson("DELETE", path));
+  return checkedAttempt(await requestJson(connection, "DELETE", path), attemptId);
 }
 
 /** submit отправляет пустой объект; оценку считает только сервер. */
-export async function submitAttempt(attemptId: string): Promise<AttemptResult> {
-  return parseResult(
-    await requestJson("POST", `/api/attempts/${encodeURIComponent(attemptId)}/submit`, {}),
-  );
+export async function submitAttempt(connection: ApiConnection, attemptId: string): Promise<AttemptResult> {
+  return checkedResult(await requestJson(connection, "POST", `/api/attempts/${encodeURIComponent(attemptId)}/submit`, {}), attemptId);
 }
 
-export async function fetchResult(attemptId: string): Promise<AttemptResult> {
-  return parseResult(
-    await requestJson("GET", `/api/attempts/${encodeURIComponent(attemptId)}/result`),
-  );
+export async function fetchResult(connection: ApiConnection, attemptId: string): Promise<AttemptResult> {
+  return checkedResult(await requestJson(connection, "GET", `/api/attempts/${encodeURIComponent(attemptId)}/result`), attemptId);
 }

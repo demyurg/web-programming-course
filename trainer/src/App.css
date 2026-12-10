@@ -429,3 +429,15 @@ button.primary {
 .result-incorrect strong {
   color: #e5646e;
 }
+
+/* A6: подключение и выбор модуля */
+.connection { display: grid; gap: 16px; }
+.connection h2 { margin: 0; }
+.connection label { display: grid; gap: 8px; }
+.connection input { padding: 12px; border: 1px solid #343b4f; border-radius: 10px; background: #0d0f15; color: inherit; font: inherit; width: 100%; box-sizing: border-box; }
+.connection button { padding: 10px 18px; border: 1px solid #343b4f; border-radius: 10px; font: inherit; cursor: pointer; }
+.connection button:disabled { opacity: .4; cursor: not-allowed; }
+.connection-bar { align-items: center; justify-content: space-between; flex-wrap: wrap; margin-bottom: 20px; overflow-wrap: anywhere; }
+.module-list { display: grid; gap: 14px; padding: 0; list-style: none; margin: 0; }
+.module-list li { border: 1px solid #343b4f; padding: 16px; border-radius: 10px; }
+.module-list h3 { margin: 0; }

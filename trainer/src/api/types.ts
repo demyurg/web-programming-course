@@ -1,10 +1,11 @@
-import type { Answer } from "../domain";
+import type { Answer, Task } from "../domain";
 import type { AttemptStatus } from "../attempt";
 
 /** Попытка в том виде, в каком её подтверждает сервер. */
 export type ServerAttempt = {
   id: string;
   setId: string;
+  tasks: Task[];
   status: AttemptStatus;
   answers: Answer[];
 };
@@ -26,3 +27,6 @@ export type AttemptResult = {
   maxScore: number;
   items: ResultItem[];
 };
+
+export type ModuleSummary = { id: string; title: string; taskCount: number };
+export type AvailableSets = { sets: ModuleSummary[]; currentAttemptId: string | null };

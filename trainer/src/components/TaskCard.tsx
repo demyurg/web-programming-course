@@ -70,6 +70,7 @@ export default function TaskCard({
           Ваш ответ
           <textarea
             rows={6}
+            disabled={busy}
             value={text}
             onChange={(event) =>
               onChange({ taskId: task.id, kind: "short-text", text: event.target.value })

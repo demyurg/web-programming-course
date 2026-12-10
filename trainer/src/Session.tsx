@@ -10,6 +10,7 @@ import {
 import { reduceAttempt, type Attempt, type AttemptAction } from "./attempt";
 import { getUnsyncedTaskIds, planSync, restoreAttempt, syncStateOf, type SyncState } from "./sync";
 import { removeAnswer, saveAnswer, submitAttempt } from "./api/trainerApi";
+import { API_BASE, simulateSaveFailure, type ApiConnection } from "./api/http";
 import type { AttemptResult, ServerAttempt } from "./api/types";
 import type { RequestControls } from "./useRequest";
 import TaskList from "./components/TaskList";
@@ -25,7 +26,7 @@ type SessionProps = {
   initial: ServerAttempt;
   initialResult: AttemptResult | null;
   request: RequestControls;
-  onRestart: () => void;
+  connection: ApiConnection;
 };
 
 export default function Session({
@@ -34,7 +35,7 @@ export default function Session({
   initial,
   initialResult,
   request,
-  onRestart,
+  connection,
 }: SessionProps) {
   // ЛОКАЛЬНОЕ состояние: то, что пользователь ввёл. Правила — чистые функции из attempt.ts.
   const [attempt, dispatch] = useReducer(
@@ -48,6 +49,14 @@ export default function Session({
   // Детали экрана.
   const [selectedId, setSelectedId] = useState<string>(set.tasks[0]?.id ?? "");
   const [view, setView] = useState<View>("tasks");
+  const demoFailureRef = useRef(false);
+  const [demoArmed, setDemoArmed] = useState(false);
+  const isLocalDemo = connection.base === API_BASE || connection.base === "http://127.0.0.1:3001";
+
+  function armDemoFailure() {
+    demoFailureRef.current = true;
+    setDemoArmed(true);
+  }
 
   // Свежие значения для операций, которые повторяются позже (кнопка «Повторить»).
   const attemptRef = useRef(attempt);
@@ -84,10 +93,15 @@ export default function Session({
   async function syncTask(taskId: string): Promise<void> {
     const plan = planSync(taskId, attemptRef.current.answers, confirmedRef.current);
     if (plan.type === "none") return;
+    if (plan.type === "put" && demoFailureRef.current) {
+      demoFailureRef.current = false;
+      setDemoArmed(false);
+      simulateSaveFailure(connection);
+    }
     const confirmed =
       plan.type === "put"
-        ? await saveAnswer(attemptId, plan.answer)
-        : await removeAnswer(attemptId, plan.taskId);
+        ? await saveAnswer(connection, attemptId, plan.answer)
+        : await removeAnswer(connection, attemptId, plan.taskId);
     acceptConfirmed(confirmed);
   }
 
@@ -129,13 +143,11 @@ export default function Session({
       if (!confirmed) return;
     }
     void request.run(async () => {
-      const serverResult = await submitAttempt(attemptId);
+      const serverResult = await submitAttempt(connection, attemptId);
       setResult(serverResult);
       commit({ type: "finish" });
     });
   }
-
-  if (set.tasks.length === 0) return <p>В этом модуле пока нет заданий.</p>;
 
   if (attempt.status === "submitted") {
     return (
@@ -150,11 +162,7 @@ export default function Session({
           onClear={handleClear}
         />
         {result !== null && <ResultView result={result} tasks={set.tasks} />}
-        <div className="nav">
-          <button type="button" className="primary" onClick={onRestart} disabled={busy}>
-            Начать новую попытку
-          </button>
-        </div>
+
       </>
     );
   }
@@ -172,6 +180,15 @@ export default function Session({
           {missing.length === 0 ? "Все задания заполнены." : `Не заполнены: ${missingNumbers}`}
         </p>
       </div>
+
+      {isLocalDemo && (
+        <div className="nav">
+          <button type="button" onClick={armDemoFailure} disabled={busy || demoArmed}>
+            Сбой следующего сохранения (500)
+          </button>
+          {demoArmed && <p role="status">Следующее сохранение вызовет ошибку 500.</p>}
+        </div>
+      )}
 
       <div className="view-switch">
         <button type="button" aria-pressed={view === "tasks"} onClick={() => setView("tasks")}>
