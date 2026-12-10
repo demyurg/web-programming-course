@@ -25,6 +25,18 @@ export type ApiAttempt = {
     setId: string;
     status: "in-progress" | "submitted";
     answers: Answer[];
+    tasks: TrainingSet["tasks"];
+};
+
+export type AvailableSet = {
+    id: string;
+    title: string;
+    taskCount: number;
+};
+
+export type AvailableSetsResponse = {
+    sets: AvailableSet[];
+    currentAttemptId: string | null;
 };
 
 export type AttemptResult = {
@@ -57,5 +69,5 @@ export type AttemptEvent =
     | { type: "reset" };
 
 export type FailedAction =
-    | { type: "save"; taskId: string }
+    | { type: "save"; taskId: string; change: Answer | null }
     | { type: "submit" };

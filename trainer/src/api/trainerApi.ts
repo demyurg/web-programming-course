@@ -1,24 +1,20 @@
 import type { Answer, Task, TrainingSet } from "../domain";
-import type { ApiAttempt, AttemptResult, Draft } from "../types";
-
-const apiBaseUrl = "http://localhost:3001";
-export const draftStorageKey = "trainer.attempt-draft";
+import type {
+    ApiAttempt,
+    AttemptResult,
+    AvailableSetsResponse,
+} from "../types";
 
 export function isRecord(value: unknown): value is Record<string, unknown> {
     return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-export function parseTrainingSet(value: unknown): TrainingSet {
-    if (
-        !isRecord(value) ||
-        typeof value.id !== "string" ||
-        typeof value.title !== "string" ||
-        !Array.isArray(value.tasks)
-    ) {
-        throw new Error("Сервер вернул набор заданий в неверном формате.");
+function parseTasks(value: unknown): Task[] {
+    if (!Array.isArray(value)) {
+        throw new Error("Сервер вернул список заданий в неверном формате.");
     }
 
-    const tasks: Task[] = value.tasks.map((item) => {
+    return value.map((item) => {
         if (
             !isRecord(item) ||
             typeof item.id !== "string" ||
@@ -63,8 +59,46 @@ export function parseTrainingSet(value: unknown): TrainingSet {
 
         throw new Error("Сервер вернул задание с неизвестным типом.");
     });
+}
 
-    return { id: value.id, title: value.title, tasks };
+export function parseTrainingSet(value: unknown): TrainingSet {
+    if (
+        !isRecord(value) ||
+        typeof value.id !== "string" ||
+        typeof value.title !== "string"
+    ) {
+        throw new Error("Сервер вернул набор заданий в неверном формате.");
+    }
+    return { id: value.id, title: value.title, tasks: parseTasks(value.tasks) };
+}
+
+export function parseAvailableSets(value: unknown): AvailableSetsResponse {
+    if (
+        !isRecord(value) ||
+        !Array.isArray(value.sets) ||
+        (value.currentAttemptId !== null && typeof value.currentAttemptId !== "string")
+    ) {
+        throw new Error("Сервер вернул каталог модулей в неверном формате.");
+    }
+
+    const sets = value.sets.map((set) => {
+        if (
+            !isRecord(set) ||
+            typeof set.id !== "string" ||
+            typeof set.title !== "string" ||
+            typeof set.taskCount !== "number" ||
+            !Number.isInteger(set.taskCount) ||
+            set.taskCount < 0
+        ) {
+            throw new Error("Сервер вернул модуль каталога в неверном формате.");
+        }
+        return { id: set.id, title: set.title, taskCount: set.taskCount };
+    });
+    if (new Set(sets.map((set) => set.id)).size !== sets.length) {
+        throw new Error("Сервер вернул повторяющиеся модули.");
+    }
+
+    return { sets, currentAttemptId: value.currentAttemptId };
 }
 
 export function parseAnswer(value: unknown, trainingSet: TrainingSet): Answer | undefined {
@@ -81,23 +115,33 @@ export function parseAnswer(value: unknown, trainingSet: TrainingSet): Answer | 
     ) {
         return { taskId: task.id, kind: "single-choice", optionId: value.optionId };
     }
-    if (task?.kind === "short-text" && value.kind === "short-text" && typeof value.text === "string") {
+    if (
+        task?.kind === "short-text" &&
+        value.kind === "short-text" &&
+        typeof value.text === "string"
+    ) {
         return { taskId: task.id, kind: "short-text", text: value.text };
     }
     return undefined;
 }
 
-export function parseApiAttempt(value: unknown, trainingSet: TrainingSet): ApiAttempt {
+export function parseApiAttempt(value: unknown, expectedSetId?: string): ApiAttempt {
     if (
         !isRecord(value) ||
         typeof value.id !== "string" ||
-        value.setId !== trainingSet.id ||
+        typeof value.setId !== "string" ||
+        (expectedSetId !== undefined && value.setId !== expectedSetId) ||
         (value.status !== "in-progress" && value.status !== "submitted") ||
         !Array.isArray(value.answers)
     ) {
         throw new Error("Сервер вернул попытку в неверном формате.");
     }
 
+    const trainingSet = parseTrainingSet({
+        id: value.setId,
+        title: "",
+        tasks: value.tasks,
+    });
     const answers: Answer[] = [];
     for (const item of value.answers) {
         const answer = parseAnswer(item, trainingSet);
@@ -106,7 +150,13 @@ export function parseApiAttempt(value: unknown, trainingSet: TrainingSet): ApiAt
         }
         answers.push(answer);
     }
-    return { id: value.id, setId: value.setId, status: value.status, answers };
+    return {
+        id: value.id,
+        setId: value.setId,
+        status: value.status,
+        answers,
+        tasks: trainingSet.tasks,
+    };
 }
 
 export function parseAttemptResult(value: unknown, trainingSet: TrainingSet): AttemptResult {
@@ -154,15 +204,36 @@ export function parseAttemptResult(value: unknown, trainingSet: TrainingSet): At
     };
 }
 
-export async function apiRequest(path: string, init?: RequestInit): Promise<unknown> {
+export function normalizeApiBaseUrl(value: string): string {
+    let url: URL;
+    try {
+        url = new URL(value.trim());
+    } catch {
+        throw new Error("Введите корректный адрес API, включая http:// или https://.");
+    }
+    if (url.protocol !== "http:" && url.protocol !== "https:") {
+        throw new Error("Адрес API должен использовать HTTP или HTTPS.");
+    }
+    return url.toString().replace(/\/+$/, "");
+}
+
+export async function apiRequest(
+    baseUrl: string,
+    accessCode: string,
+    path: string,
+    init?: RequestInit,
+): Promise<unknown> {
+    const normalizedBaseUrl = normalizeApiBaseUrl(baseUrl);
     let response: Response;
     try {
-        response = await fetch(`${apiBaseUrl}${path}`, {
+        const headers = new Headers(init?.headers);
+        if (init?.body && !headers.has("Content-Type")) {
+            headers.set("Content-Type", "application/json");
+        }
+        headers.set("X-Access-Code", accessCode);
+        response = await fetch(`${normalizedBaseUrl}${path}`, {
             ...init,
-            headers: {
-                ...(init?.body ? { "Content-Type": "application/json" } : {}),
-                ...init?.headers,
-            },
+            headers,
         });
     } catch (error) {
         const detail = error instanceof Error ? ` ${error.message}` : "";
@@ -185,84 +256,4 @@ export async function apiRequest(path: string, init?: RequestInit): Promise<unkn
         throw new Error(`HTTP ${response.status}: ${message}`);
     }
     return body;
-}
-
-export function validateDraft(
-    value: unknown,
-    trainingSet: TrainingSet,
-): { valid: true; draft: Draft } | { valid: false; message: string } {
-    if (!isRecord(value)) {
-        return { valid: false, message: "Черновик повреждён: ожидался объект с данными попытки." };
-    }
-    if (value.version !== 1) {
-        return { valid: false, message: "Черновик использует неизвестную версию формата." };
-    }
-    if (value.setId !== trainingSet.id) {
-        return { valid: false, message: "Черновик относится к другому набору заданий." };
-    }
-    if (value.status !== "in-progress" && value.status !== "submitted") {
-        return { valid: false, message: "В черновике указан недопустимый статус попытки." };
-    }
-    if (
-        typeof value.taskId !== "string" ||
-        (trainingSet.tasks.length > 0 &&
-            !trainingSet.tasks.some((task) => task.id === value.taskId)) ||
-        (trainingSet.tasks.length === 0 && value.taskId !== "")
-    ) {
-        return { valid: false, message: "Текущее задание из черновика отсутствует в этом наборе." };
-    }
-    if (!Array.isArray(value.answers)) {
-        return { valid: false, message: "Черновик повреждён: список ответов имеет неверный формат." };
-    }
-
-    const answers: Answer[] = [];
-    const seenTaskIds = new Set<string>();
-    for (const item of value.answers) {
-        if (!isRecord(item) || typeof item.taskId !== "string" || seenTaskIds.has(item.taskId)) {
-            return { valid: false, message: "Черновик содержит некорректный или повторный ответ." };
-        }
-        const answer = parseAnswer(item, trainingSet);
-        if (!answer) {
-            return { valid: false, message: "Черновик содержит ответ неподходящего формата." };
-        }
-        answers.push(answer);
-        seenTaskIds.add(item.taskId);
-    }
-
-    const pendingChanges: Record<string, Answer | null> = {};
-    if (value.pendingChanges !== undefined) {
-        if (!isRecord(value.pendingChanges)) {
-            return { valid: false, message: "Черновик содержит некорректные неподтверждённые ответы." };
-        }
-        for (const [taskId, item] of Object.entries(value.pendingChanges)) {
-            if (!trainingSet.tasks.some((task) => task.id === taskId)) {
-                return { valid: false, message: "Черновик содержит ответ на задание из другого набора." };
-            }
-            if (item === null) {
-                pendingChanges[taskId] = null;
-                continue;
-            }
-            const answer = parseAnswer(item, trainingSet);
-            if (!answer || answer.taskId !== taskId) {
-                return { valid: false, message: "Черновик содержит ответ неподходящего формата." };
-            }
-            pendingChanges[taskId] = answer;
-        }
-    }
-    if (value.attemptId !== undefined && typeof value.attemptId !== "string") {
-        return { valid: false, message: "Черновик содержит некорректный идентификатор попытки." };
-    }
-
-    return {
-        valid: true,
-        draft: {
-            version: 1,
-            setId: trainingSet.id,
-            taskId: value.taskId,
-            answers,
-            status: value.status,
-            ...(typeof value.attemptId === "string" ? { attemptId: value.attemptId } : {}),
-            ...(value.pendingChanges === undefined ? {} : { pendingChanges }),
-        },
-    };
 }

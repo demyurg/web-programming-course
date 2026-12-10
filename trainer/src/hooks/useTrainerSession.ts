@@ -1,125 +1,160 @@
 import { useEffect, useReducer, useState } from "react";
 import {
     apiRequest,
-    draftStorageKey,
-    isRecord,
+    normalizeApiBaseUrl,
     parseApiAttempt,
     parseAttemptResult,
-    parseTrainingSet,
-    validateDraft,
+    parseAvailableSets,
 } from "../api/trainerApi";
 import { isAnswered, type Answer, type TrainingSet } from "../domain";
 import {
     attemptReducer,
     initialAttempt,
-    reconcilePendingChanges,
 } from "../state/attemptReducer";
-import type { ApiAttempt, AttemptResult, Draft, FailedAction } from "../types";
+import type {
+    ApiAttempt,
+    AttemptResult,
+    AvailableSet,
+    FailedAction,
+} from "../types";
 
 export type Screen = "questions" | "draft";
+export type ApiConnection = { baseUrl: string; accessCode: string };
+export type ApiState = "disconnected" | "loading" | "catalog" | "ready" | "error";
 
+const connectionStorageKey = "trainer.api-connection";
+const defaultConnection: ApiConnection = {
+    baseUrl: "http://localhost:3001",
+    accessCode: "",
+};
 const emptyTrainingSet: TrainingSet = { id: "", title: "", tasks: [] };
 
 export function useTrainerSession() {
     const [attempt, dispatch] = useReducer(attemptReducer, initialAttempt);
     const [trainingSet, setTrainingSet] = useState<TrainingSet>(emptyTrainingSet);
-    const [apiState, setApiState] = useState<"loading" | "ready" | "error">("loading");
+    const [availableSets, setAvailableSets] = useState<AvailableSet[]>([]);
+    const [selectedSetId, setSelectedSetId] = useState("");
+    const [connection, setConnection] = useState<ApiConnection>(defaultConnection);
+    const [apiState, setApiState] = useState<ApiState>("disconnected");
     const [apiError, setApiError] = useState<string | null>(null);
     const [failedAction, setFailedAction] = useState<FailedAction | null>(null);
     const [isBusy, setIsBusy] = useState(false);
     const [screen, setScreen] = useState<Screen>("questions");
-    const [draftIssue, setDraftIssue] = useState<string | null>(null);
     const [storageWarning, setStorageWarning] = useState<string | null>(null);
 
     const { answers, confirmedAnswers, pendingChanges, currentIndex, status } = attempt;
 
-    async function loadSession() {
+    async function readResult(
+        baseUrl: string,
+        accessCode: string,
+        serverAttempt: ApiAttempt,
+        selectedSet: AvailableSet,
+    ): Promise<AttemptResult | null> {
+        if (serverAttempt.status !== "submitted") {
+            return null;
+        }
+        const trainingSetForAttempt = {
+            id: selectedSet.id,
+            title: selectedSet.title,
+            tasks: serverAttempt.tasks,
+        };
+        const result = parseAttemptResult(
+            await apiRequest(
+                baseUrl,
+                accessCode,
+                `/api/attempts/${encodeURIComponent(serverAttempt.id)}/result`,
+            ),
+            trainingSetForAttempt,
+        );
+        if (result.attemptId !== serverAttempt.id) {
+            throw new Error("Сервер вернул результат для другой попытки.");
+        }
+        return result;
+    }
+
+    function clearActiveAttempt() {
+        dispatch({ type: "reset" });
+        setTrainingSet(emptyTrainingSet);
+        setScreen("questions");
+    }
+
+    async function loadSession(target: ApiConnection = connection) {
         setIsBusy(true);
         setApiState("loading");
         setApiError(null);
         setFailedAction(null);
+        clearActiveAttempt();
+        setAvailableSets([]);
+        setSelectedSetId("");
+
         try {
-            const setsResponse = await apiRequest("/api/sets");
-            if (
-                !Array.isArray(setsResponse) ||
-                setsResponse.length === 0 ||
-                !isRecord(setsResponse[0]) ||
-                typeof setsResponse[0].id !== "string"
-            ) {
-                throw new Error("Сервер не предоставил доступных наборов заданий.");
-            }
-            const selectedSet = parseTrainingSet(
-                await apiRequest(`/api/sets/${encodeURIComponent(setsResponse[0].id)}`),
-            );
-            setTrainingSet(selectedSet);
-
-            let draft: Draft | null = null;
-            let stored: string | null = null;
+            const normalizedConnection = {
+                baseUrl: normalizeApiBaseUrl(target.baseUrl),
+                accessCode: target.accessCode.trim(),
+            };
+            setConnection(normalizedConnection);
             try {
-                stored = window.localStorage.getItem(draftStorageKey);
+                window.sessionStorage.setItem(
+                    connectionStorageKey,
+                    JSON.stringify(normalizedConnection),
+                );
+                setStorageWarning(null);
             } catch {
-                setStorageWarning("Хранилище недоступно. Ввод сохранится только в этой вкладке.");
-            }
-            if (stored !== null) {
-                let parsed: unknown;
-                try {
-                    parsed = JSON.parse(stored);
-                } catch {
-                    setDraftIssue("Черновик повреждён: не удалось прочитать JSON.");
-                }
-                if (parsed !== undefined) {
-                    const validation = validateDraft(parsed, selectedSet);
-                    if (validation.valid) {
-                        draft = validation.draft;
-                    } else {
-                        setDraftIssue(validation.message);
-                    }
-                }
+                setStorageWarning("Адрес и код не сохранены для восстановления после обновления страницы.");
             }
 
-            let serverAttempt: ApiAttempt;
-            if (draft?.attemptId) {
-                serverAttempt = parseApiAttempt(
-                    await apiRequest(`/api/attempts/${encodeURIComponent(draft.attemptId)}`),
-                    selectedSet,
-                );
-            } else {
-                serverAttempt = parseApiAttempt(
-                    await apiRequest("/api/attempts", {
-                        method: "POST",
-                        body: JSON.stringify({ setId: selectedSet.id }),
-                    }),
-                    selectedSet,
-                );
-            }
-
-            const localChanges =
-                draft?.pendingChanges ??
-                (draft && !draft.attemptId
-                    ? Object.fromEntries(draft.answers.map((answer) => [answer.taskId, answer]))
-                    : {});
-            const reconciledChanges = reconcilePendingChanges(serverAttempt.answers, localChanges);
-            let result: AttemptResult | null = null;
-            if (serverAttempt.status === "submitted") {
-                result = parseAttemptResult(
-                    await apiRequest(`/api/attempts/${encodeURIComponent(serverAttempt.id)}/result`),
-                    selectedSet,
-                );
-            }
-
-            dispatch({
-                type: "sessionReady",
-                attempt: serverAttempt,
-                pendingChanges: serverAttempt.status === "submitted" ? {} : reconciledChanges,
-                currentIndex: Math.max(
-                    0,
-                    selectedSet.tasks.findIndex((task) => task.id === draft?.taskId),
+            const catalog = parseAvailableSets(
+                await apiRequest(
+                    normalizedConnection.baseUrl,
+                    normalizedConnection.accessCode,
+                    "/api/available-sets",
                 ),
-                result,
-            });
-            setApiState("ready");
+            );
+            setAvailableSets(catalog.sets);
+            setSelectedSetId(catalog.sets[0]?.id ?? "");
+
+            if (catalog.currentAttemptId !== null) {
+                const serverAttempt = parseApiAttempt(
+                    await apiRequest(
+                        normalizedConnection.baseUrl,
+                        normalizedConnection.accessCode,
+                        `/api/attempts/${encodeURIComponent(catalog.currentAttemptId)}`,
+                    ),
+                );
+                if (serverAttempt.id !== catalog.currentAttemptId) {
+                    throw new Error("Сервер вернул не ту попытку, на которую указывал каталог.");
+                }
+                const selectedSet = catalog.sets.find((set) => set.id === serverAttempt.setId);
+                if (!selectedSet) {
+                    throw new Error("Текущая попытка относится к модулю, недоступному в каталоге.");
+                }
+                if (serverAttempt.tasks.length !== selectedSet.taskCount) {
+                    throw new Error("Состав заданий попытки не совпадает с числом заданий в каталоге.");
+                }
+                const result = await readResult(
+                    normalizedConnection.baseUrl,
+                    normalizedConnection.accessCode,
+                    serverAttempt,
+                    selectedSet,
+                );
+                setTrainingSet({
+                    id: selectedSet.id,
+                    title: selectedSet.title,
+                    tasks: serverAttempt.tasks,
+                });
+                dispatch({
+                    type: "sessionReady",
+                    attempt: serverAttempt,
+                    pendingChanges: {},
+                    currentIndex: 0,
+                    result,
+                });
+                setApiState("ready");
+            } else {
+                setApiState("catalog");
+            }
         } catch (error) {
-            setApiError(error instanceof Error ? error.message : "Не удалось загрузить данные API.");
+            setApiError(error instanceof Error ? error.message : "Не удалось подключиться к API.");
             setApiState("error");
         } finally {
             setIsBusy(false);
@@ -127,29 +162,81 @@ export function useTrainerSession() {
     }
 
     useEffect(() => {
-        void loadSession();
+        let storedConnection: ApiConnection | null = null;
+        try {
+            const stored = window.sessionStorage.getItem(connectionStorageKey);
+            if (stored !== null) {
+                const parsed: unknown = JSON.parse(stored);
+                if (
+                    typeof parsed === "object" &&
+                    parsed !== null &&
+                    "baseUrl" in parsed &&
+                    typeof parsed.baseUrl === "string" &&
+                    "accessCode" in parsed &&
+                    typeof parsed.accessCode === "string"
+                ) {
+                    storedConnection = {
+                        baseUrl: parsed.baseUrl,
+                        accessCode: parsed.accessCode,
+                    };
+                } else {
+                    setStorageWarning("Сохранённые параметры подключения повреждены; введите их заново.");
+                }
+            }
+        } catch {
+            setStorageWarning("Не удалось прочитать параметры подключения; введите их заново.");
+        }
+        if (storedConnection) {
+            setConnection(storedConnection);
+            void loadSession(storedConnection);
+        }
     }, []);
 
-    useEffect(() => {
-        if (apiState !== "ready" || draftIssue !== null || !attempt.attemptId) {
+    async function startAttempt(setId: string) {
+        const selectedSet = availableSets.find((set) => set.id === setId);
+        if (!selectedSet || isBusy) {
             return;
         }
-        const draft: Draft = {
-            version: 1,
-            setId: trainingSet.id,
-            taskId: trainingSet.tasks[currentIndex]?.id ?? "",
-            answers,
-            status,
-            attemptId: attempt.attemptId,
-            pendingChanges,
-        };
+        setIsBusy(true);
+        setApiError(null);
+        setFailedAction(null);
         try {
-            window.localStorage.setItem(draftStorageKey, JSON.stringify(draft));
-            setStorageWarning(null);
-        } catch {
-            setStorageWarning("Черновик не сохранён: хранилище недоступно. Ввод продолжается.");
+            const serverAttempt = parseApiAttempt(
+                await apiRequest(connection.baseUrl, connection.accessCode, "/api/attempts", {
+                    method: "POST",
+                    body: JSON.stringify({ setId }),
+                }),
+                setId,
+            );
+            if (serverAttempt.tasks.length !== selectedSet.taskCount) {
+                throw new Error("Состав заданий попытки не совпадает с числом заданий в каталоге.");
+            }
+            const result = await readResult(
+                connection.baseUrl,
+                connection.accessCode,
+                serverAttempt,
+                selectedSet,
+            );
+            setTrainingSet({
+                id: selectedSet.id,
+                title: selectedSet.title,
+                tasks: serverAttempt.tasks,
+            });
+            dispatch({
+                type: "sessionReady",
+                attempt: serverAttempt,
+                pendingChanges: {},
+                currentIndex: 0,
+                result,
+            });
+            setApiState("ready");
+        } catch (error) {
+            setApiError(error instanceof Error ? error.message : "Не удалось начать попытку.");
+            setFailedAction(null);
+        } finally {
+            setIsBusy(false);
         }
-    }, [answers, apiState, attempt.attemptId, currentIndex, draftIssue, pendingChanges, status, trainingSet]);
+    }
 
     async function performServerChange(taskId: string, change: Answer | null): Promise<boolean> {
         if (!attempt.attemptId) {
@@ -161,18 +248,23 @@ export function useTrainerSession() {
         try {
             const updatedAttempt = parseApiAttempt(
                 await apiRequest(
+                    connection.baseUrl,
+                    connection.accessCode,
                     `/api/attempts/${encodeURIComponent(attempt.attemptId)}/answers/${encodeURIComponent(taskId)}`,
                     change === null
                         ? { method: "DELETE" }
                         : { method: "PUT", body: JSON.stringify(change) },
                 ),
-                trainingSet,
+                trainingSet.id,
             );
+            if (updatedAttempt.id !== attempt.attemptId || updatedAttempt.status !== "in-progress") {
+                throw new Error("Сервер вернул некорректное состояние попытки после сохранения.");
+            }
             dispatch({ type: "serverSynced", attempt: updatedAttempt, taskId });
             return true;
         } catch (error) {
             setApiError(error instanceof Error ? error.message : "Не удалось сохранить ответ.");
-            setFailedAction({ type: "save", taskId });
+            setFailedAction({ type: "save", taskId, change });
             return false;
         } finally {
             setIsBusy(false);
@@ -201,7 +293,7 @@ export function useTrainerSession() {
         setIsBusy(true);
         setApiError(null);
         setFailedAction(null);
-        let savingTaskId: string | null = null;
+        let savingChange: { taskId: string; change: Answer | null } | null = null;
         try {
             for (const taskId of Object.keys(pendingChanges)) {
                 const change = pendingChanges[taskId];
@@ -209,30 +301,47 @@ export function useTrainerSession() {
                     setApiError("Пустой ответ не отправлен. Введите текст или очистите ответ.");
                     return;
                 }
-                savingTaskId = taskId;
+                savingChange = { taskId, change };
                 const updatedAttempt = parseApiAttempt(
                     await apiRequest(
+                        connection.baseUrl,
+                        connection.accessCode,
                         `/api/attempts/${encodeURIComponent(attempt.attemptId)}/answers/${encodeURIComponent(taskId)}`,
                         change === null
                             ? { method: "DELETE" }
                             : { method: "PUT", body: JSON.stringify(change) },
                     ),
-                    trainingSet,
+                    trainingSet.id,
                 );
+                if (updatedAttempt.id !== attempt.attemptId || updatedAttempt.status !== "in-progress") {
+                    throw new Error("Сервер вернул некорректное состояние попытки после сохранения.");
+                }
                 dispatch({ type: "serverSynced", attempt: updatedAttempt, taskId });
             }
-            savingTaskId = null;
+            savingChange = null;
             const result = parseAttemptResult(
-                await apiRequest(`/api/attempts/${encodeURIComponent(attempt.attemptId)}/submit`, {
-                    method: "POST",
-                    body: JSON.stringify({}),
-                }),
+                await apiRequest(
+                    connection.baseUrl,
+                    connection.accessCode,
+                    `/api/attempts/${encodeURIComponent(attempt.attemptId)}/submit`,
+                    {
+                        method: "POST",
+                        body: JSON.stringify({}),
+                    },
+                ),
                 trainingSet,
             );
+            if (result.attemptId !== attempt.attemptId) {
+                throw new Error("Сервер вернул результат для другой попытки.");
+            }
             dispatch({ type: "submitted", result });
         } catch (error) {
             setApiError(error instanceof Error ? error.message : "Не удалось отправить попытку.");
-            setFailedAction(savingTaskId ? { type: "save", taskId: savingTaskId } : { type: "submit" });
+            setFailedAction(
+                savingChange
+                    ? { type: "save", ...savingChange }
+                    : { type: "submit" },
+            );
         } finally {
             setIsBusy(false);
         }
@@ -240,7 +349,7 @@ export function useTrainerSession() {
 
     async function retryFailedAction() {
         if (failedAction?.type === "save") {
-            await persistPendingChange(failedAction.taskId);
+            await performServerChange(failedAction.taskId, failedAction.change);
         } else if (failedAction?.type === "submit") {
             await submitAttempt();
         }
@@ -254,17 +363,13 @@ export function useTrainerSession() {
         }
     }
 
-    async function resetAttempt() {
-        dispatch({ type: "reset" });
-        setScreen("questions");
-        setDraftIssue(null);
-        try {
-            window.localStorage.removeItem(draftStorageKey);
-            setStorageWarning(null);
-        } catch {
-            setStorageWarning("Память сброшена; хранилище сейчас недоступно.");
-        }
-        await loadSession();
+    function disconnect() {
+        clearActiveAttempt();
+        setAvailableSets([]);
+        setSelectedSetId("");
+        setApiError(null);
+        setFailedAction(null);
+        setApiState("disconnected");
     }
 
     function openDraftReview() {
@@ -288,21 +393,26 @@ export function useTrainerSession() {
         attempt,
         dispatch,
         trainingSet,
+        availableSets,
+        selectedSetId,
+        setSelectedSetId,
+        connection,
+        setConnection,
         apiState,
         apiError,
         failedAction,
         isBusy,
         screen,
         setScreen,
-        draftIssue,
         storageWarning,
         pendingCount: Object.keys(pendingChanges).length,
         persistPendingChange,
+        startAttempt,
         submitAttempt,
         retryFailedAction,
         clearAnswer,
-        resetAttempt,
         openDraftReview,
         loadSession,
+        disconnect,
     };
 }

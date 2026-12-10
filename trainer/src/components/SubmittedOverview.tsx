@@ -4,11 +4,9 @@ import type { AttemptResult } from "../types";
 type Props = {
     trainingSet: TrainingSet;
     result: AttemptResult | null;
-    isBusy: boolean;
-    onRestart: () => void;
 };
 
-export function SubmittedOverview({ trainingSet, result, isBusy, onRestart }: Props) {
+export function SubmittedOverview({ trainingSet, result }: Props) {
     return (
         <section className="submitted-view" aria-labelledby="submitted-title">
             <p className="eyebrow">Результат сервера</p>
@@ -42,9 +40,6 @@ export function SubmittedOverview({ trainingSet, result, isBusy, onRestart }: Pr
                     );
                 })}
             </ol>
-            <button className="primary-button" disabled={isBusy} onClick={onRestart} type="button">
-                Начать новую попытку
-            </button>
         </section>
     );
 }
