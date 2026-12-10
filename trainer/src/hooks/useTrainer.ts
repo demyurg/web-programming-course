@@ -1,8 +1,10 @@
-import { useEffect, useState } from "react";
+
+import { useState } from "react";
 import type { Answer, TrainingSet } from "../domain";
 import { isAnswerFilled, calculateProgress } from "../domain";
+
 import {
-  loadSet,
+  loadAvailableSets,
   createAttempt,
   loadAttempt,
   saveAnswer,
@@ -11,20 +13,24 @@ import {
   loadResult,
   ApiError,
 } from "../api/trainerApi";
-import type { ServerAttempt, ServerResult } from "../api/trainerApi";
 
-const SET_ID = "web-basics";
-const STORAGE_KEY = "trainer_attemptId";
+import type {
+  ApiConnection,
+  ModuleInfo,
+  ServerAttempt,
+  ServerResult,
+} from "../api/trainerApi";
 
 export function useTrainer() {
-  const [set, setSet] = useState<TrainingSet | null>(null);
+  const [connection, setConnection] = useState<ApiConnection | null>(null);
+  const [modules, setModules] = useState<ModuleInfo[]>([]);
+  const [connected, setConnected] = useState(false);
+
   const [attempt, setAttempt] = useState<ServerAttempt | null>(null);
   const [result, setResult] = useState<ServerResult | null>(null);
 
-  const [isLoading, setIsLoading] = useState(true);
   const [isActionLoading, setIsActionLoading] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
-  const [notice, setNotice] = useState("");
   const [successMessage, setSuccessMessage] = useState("");
   const [retry, setRetry] = useState<(() => Promise<void>) | null>(null);
 
@@ -41,80 +47,109 @@ export function useTrainer() {
     try {
       await action();
     } catch (e) {
-      setErrorMessage(e instanceof Error ? e.message : "Ошибка запроса");
-      setRetry(() => () => run(repeat));
+      if (e instanceof ApiError && e.status === 401) {
+        setErrorMessage(
+          "Неверный или истёкший код доступа. Введите код заново."
+        );
+      } else {
+        setErrorMessage(
+          e instanceof Error ? e.message : "Ошибка запроса"
+        );
+
+        setRetry(() => () => run(repeat));
+      }
     } finally {
       setIsActionLoading(false);
     }
   }
 
-  // Загрузка модуля и восстановление попытки
-  async function init() {
-    setIsLoading(true);
+  // Подключение к серверу
+  async function connectAction(address: string, accessCode: string) {
+    const newConnection: ApiConnection = {
+      address: address.trim().replace(/\/+$/, ""),
+      accessCode: accessCode.trim(),
+    };
 
-    try {
-      await run(async () => {
-        const loadedSet = await loadSet(SET_ID);
-        setSet(loadedSet);
+    setConnection(null);
+    setConnected(false);
+    setModules([]);
+    setAttempt(null);
+    setResult(null);
 
-        const savedId = localStorage.getItem(STORAGE_KEY);
+    await run(async () => {
+      const available = await loadAvailableSets(newConnection);
 
-        if (!savedId) {
-          setNotice("Нет сохранённой попытки. Начните новую.");
-          return;
-        }
+      setConnection(newConnection);
+      setModules(available.sets);
 
+      // Восстановление существующей попытки
+      if (available.currentAttemptId !== null) {
         let restored: ServerAttempt;
 
         try {
-          restored = await loadAttempt(savedId);
+          restored = await loadAttempt(
+            newConnection,
+            available.currentAttemptId
+          );
         } catch (e) {
-          if (e instanceof ApiError && e.status === 404) {
-            localStorage.removeItem(STORAGE_KEY);
-            setAttempt(null);
-            setResult(null);
-            setNotice("Не удалось восстановить попытку. Начните новую.");
-            return;
+          if (e instanceof ApiError && e.status === 401) {
+            throw e;
           }
-          throw e;
+
+          throw new Error(
+            "Не удалось восстановить попытку: " +
+            (e instanceof Error ? e.message : "Ошибка запроса")
+          );
         }
 
         setAttempt(restored);
-        setNotice("");
+        setConnected(true);
 
         if (restored.status === "submitted") {
-          setResult(await loadResult(restored.id));
+          setResult(
+            await loadResult(newConnection, restored.id)
+          );
         }
-      });
-    } finally {
-      setIsLoading(false);
-    }
+
+        setSuccessMessage("Попытка восстановлена.");
+      } else {
+        setConnected(true);
+        setSuccessMessage("Подключение выполнено.");
+      }
+    });
   }
 
-  useEffect(() => {
-    void init();
-  }, []);
+  // Запуск выбранного модуля
+  async function startAction(setId: string) {
+    if (!connection || !connected || attempt) return;
+    if (!modules.some(module => module.id === setId)) return;
 
-  // Создание новой попытки
-  async function restartAction() {
     await run(async () => {
-      const created = await createAttempt(SET_ID);
-      localStorage.setItem(STORAGE_KEY, created.id);
+      const created = await createAttempt(connection, setId);
 
       setAttempt(created);
       setResult(null);
-      setNotice("");
       setSuccessMessage("Попытка создана.");
     });
   }
 
   // Сохранение ответа
-  async function saveAnswerAction(answer: Answer, demoFail = false) {
-    if (!attempt || attempt.status === "submitted") return;
+  async function saveAnswerAction(
+    answer: Answer,
+    demoFail = false
+  ) {
+    if (!connection || !attempt) return;
+    if (attempt.status === "submitted") return;
     if (!isAnswerFilled(answer)) return;
 
     const save = async (fail = false) => {
-      const updated = await saveAnswer(attempt.id, answer, fail);
+      const updated = await saveAnswer(
+        connection,
+        attempt.id,
+        answer,
+        fail
+      );
+
       setAttempt(updated);
       setSuccessMessage("Ответ сохранён сервером.");
     };
@@ -122,12 +157,18 @@ export function useTrainer() {
     await run(() => save(demoFail), () => save());
   }
 
-  // Очистка ответа
+  // Удаление ответа
   async function clearAnswerAction(taskId: string) {
-    if (!attempt || attempt.status === "submitted") return;
+    if (!connection || !attempt) return;
+    if (attempt.status === "submitted") return;
 
     await run(async () => {
-      const updated = await deleteAnswer(attempt.id, taskId);
+      const updated = await deleteAnswer(
+        connection,
+        attempt.id,
+        taskId
+      );
+
       setAttempt(updated);
       setSuccessMessage("Ответ удалён сервером.");
     });
@@ -135,16 +176,45 @@ export function useTrainer() {
 
   // Завершение попытки
   async function submitAction() {
-    if (!attempt || attempt.status === "submitted") return;
+    if (!connection || !attempt) return;
+    if (attempt.status === "submitted") return;
 
     await run(async () => {
-      const res = await submitAttempt(attempt.id);
+      const res = await submitAttempt(
+        connection,
+        attempt.id
+      );
 
       setAttempt({ ...attempt, status: "submitted" });
       setResult(res);
       setSuccessMessage("Попытка отправлена.");
     });
   }
+
+  // Возврат к экрану подключения
+  function disconnectAction() {
+    if (isActionLoading) return;
+
+    setConnection(null);
+    setConnected(false);
+    setModules([]);
+    setAttempt(null);
+    setResult(null);
+    setErrorMessage(null);
+    setSuccessMessage("");
+    setRetry(null);
+  }
+
+  // Данные выбранного модуля
+  const set: TrainingSet | null = attempt
+    ? {
+        id: attempt.setId,
+        title:
+          modules.find(module => module.id === attempt.setId)?.title
+          ?? "Учебный модуль",
+        tasks: attempt.tasks,
+      }
+    : null;
 
   // Производные данные
   const answersRecord: Record<string, Answer> = Object.fromEntries(
@@ -158,10 +228,14 @@ export function useTrainer() {
     : { answered: 0, total: 0 };
 
   const missingTasks = tasks.filter(t =>
-    !answersRecord[t.id] || !isAnswerFilled(answersRecord[t.id])
+    !answersRecord[t.id] ||
+    !isAnswerFilled(answersRecord[t.id])
   );
 
   return {
+    connection,
+    connected,
+    modules,
     set,
     attempt,
     result,
@@ -169,16 +243,15 @@ export function useTrainer() {
     tasks,
     progress,
     missingTasks,
-    isLoading,
     isActionLoading,
     errorMessage,
     successMessage,
-    notice,
     retry,
+    connect: connectAction,
+    disconnect: disconnectAction,
+    start: startAction,
     saveAnswer: saveAnswerAction,
     clearAnswer: clearAnswerAction,
     submit: submitAction,
-    restart: restartAction,
-    clearError: () => setErrorMessage(null),
   };
 }

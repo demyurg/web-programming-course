@@ -1,3 +1,4 @@
+
 import { useState } from "react";
 import { findTaskById } from "./domain";
 import { useTrainer } from "./hooks/useTrainer";
@@ -5,23 +6,43 @@ import { TaskList } from "./TaskList";
 import { TaskCard } from "./TaskCard";
 import { Progress } from "./Progress";
 import { Review } from "./Review";
+import ConnectionForm from "./ConnectionForm";
+import ModuleList from "./ModuleList";
 
 type View = "task" | "review";
 
 export default function App() {
   const trainer = useTrainer();
+
   const [selectedId, setSelectedId] = useState("");
   const [view, setView] = useState<View>("task");
 
   const busy = trainer.isActionLoading;
+  const locked = busy || trainer.retry !== null;
+
+  // Возврат к экрану подключения
+  function disconnect() {
+    trainer.disconnect();
+    setSelectedId("");
+    setView("task");
+  }
 
   // Сообщения об ошибках и успешных запросах
   const messages = (
     <>
       {trainer.errorMessage && (
-        <div className="warning" role="alert"
-          style={{ borderColor: "red", background: "#ffebee", gridColumn: "1 / -1" }}>
-          <p style={{ color: "darkred" }}>{trainer.errorMessage}</p>
+        <div
+          className="warning"
+          role="alert"
+          style={{
+            borderColor: "red",
+            background: "#ffebee",
+            gridColumn: "1 / -1"
+          }}
+        >
+          <p style={{ color: "darkred" }}>
+            {trainer.errorMessage}
+          </p>
 
           {trainer.retry && (
             <button disabled={busy} onClick={trainer.retry}>
@@ -32,51 +53,74 @@ export default function App() {
       )}
 
       {trainer.successMessage && (
-        <p role="status" style={{ color: "green", gridColumn: "1 / -1" }}>
+        <p
+          role="status"
+          style={{
+            color: "green",
+            gridColumn: "1 / -1"
+          }}
+        >
           {trainer.successMessage}
         </p>
       )}
     </>
   );
 
-  // Загрузка тренажёра
-  if (trainer.isLoading) {
-    return <main><h2>Загрузка тренажёра...</h2></main>;
+  // Экран подключения
+  if (!trainer.connected) {
+    return (
+      <main style={{ display: "block", padding: 20 }}>
+        {messages}
+
+        <ConnectionForm
+          onConnect={trainer.connect}
+          disabled={busy}
+        />
+      </main>
+    );
   }
 
-  // Восстановление или создание попытки
-  if (!trainer.set || !trainer.attempt) {
+  // Экран выбора модуля
+  if (!trainer.attempt || !trainer.set) {
     return (
-      <main style={{ padding: 20 }}>
-        <h2>{trainer.set?.title || "Тренажёр"}</h2>
-
+      <main style={{ display: "block", padding: 20 }}>
         {messages}
-        <p>{trainer.notice}</p>
 
-        {trainer.set && trainer.notice && (
-          <button disabled={busy} onClick={trainer.restart}>
-            Начать новую попытку
-          </button>
-        )}
+        <ModuleList
+          modules={trainer.modules}
+          onStart={trainer.start}
+          onDisconnect={disconnect}
+          disabled={busy}
+        />
       </main>
     );
   }
 
   const tasks = trainer.tasks;
-  const currentId = selectedId || tasks[0]?.id || "";
-  const selectedTask = findTaskById(trainer.set, currentId);
+
+  const currentId = tasks.some(t => t.id === selectedId)
+    ? selectedId
+    : tasks[0]?.id || "";
+
+  const selectedTask = findTaskById(
+    trainer.set,
+    currentId
+  );
 
   const index = tasks.findIndex(t => t.id === currentId);
   const prevTask = tasks[index - 1];
   const nextTask = tasks[index + 1];
 
   function openTask(id: string) {
-    if (busy || trainer.retry) return;
+    if (locked) return;
+
     setSelectedId(id);
     setView("task");
   }
 
   function finishAttempt() {
+    if (locked) return;
+
     if (trainer.missingTasks.length > 0) {
       const confirmed = window.confirm(
         "Не все задания заполнены. Завершить попытку?"
@@ -93,6 +137,7 @@ export default function App() {
     return (
       <main>
         <h1>{trainer.set.title}</h1>
+
         {messages}
 
         {trainer.result ? (
@@ -104,22 +149,27 @@ export default function App() {
             result={trainer.result}
             onClear={trainer.clearAnswer}
             onOpenTask={openTask}
-            onRestart={trainer.restart}
-            isActionLoading={busy}
+            onRestart={disconnect}
+            isActionLoading={locked}
           />
         ) : (
-          <p>Попытка завершена. Результат пока не получен.</p>
+          <p>
+            Попытка завершена. Результат пока не получен.
+          </p>
         )}
       </main>
     );
   }
 
-  const locked = busy || trainer.retry !== null;
-
+  // Основной экран тренажёра
   return (
     <main>
       <h1>{trainer.set.title}</h1>
       <p>Заданий: {tasks.length}</p>
+
+      <p style={{ gridColumn: "1 / -1" }}>
+        Сервер: {trainer.connection?.address}
+      </p>
 
       {messages}
 
@@ -134,17 +184,32 @@ export default function App() {
           className="review-toggle"
           aria-pressed={view === "review"}
           disabled={locked}
-          onClick={() => setView(view === "review" ? "task" : "review")}
+          onClick={() =>
+            setView(view === "review" ? "task" : "review")
+          }
         >
-          {view === "review" ? "← К заданию" : "Обзор ответов"}
+          {view === "review"
+            ? "← К заданию"
+            : "Обзор ответов"}
         </button>
 
         <TaskList
           tasks={tasks}
           selectedId={view === "task" ? currentId : ""}
-          missingIds={trainer.missingTasks.map(task => task.id)}
+          missingIds={trainer.missingTasks.map(
+            task => task.id
+          )}
           onSelect={openTask}
         />
+
+        <button
+          type="button"
+          disabled={locked}
+          onClick={disconnect}
+          style={{ marginTop: 16 }}
+        >
+          Изменить подключение
+        </button>
       </aside>
 
       <section className="workspace">
@@ -156,7 +221,7 @@ export default function App() {
             submitted={false}
             onClear={trainer.clearAnswer}
             onOpenTask={openTask}
-            onRestart={trainer.restart}
+            onRestart={disconnect}
             isActionLoading={locked}
           />
         ) : (
@@ -168,7 +233,9 @@ export default function App() {
                 answer={trainer.answersRecord[selectedTask.id]}
                 onAnswer={trainer.saveAnswer}
                 onClear={trainer.clearAnswer}
-                onDemoFail={ans => trainer.saveAnswer(ans, true)}
+                onDemoFail={ans =>
+                  trainer.saveAnswer(ans, true)
+                }
                 disabled={locked}
                 submitted={false}
               />
@@ -180,7 +247,9 @@ export default function App() {
               <button
                 type="button"
                 disabled={!prevTask || locked}
-                onClick={() => prevTask && openTask(prevTask.id)}
+                onClick={() =>
+                  prevTask && openTask(prevTask.id)
+                }
               >
                 ← Назад
               </button>
@@ -188,7 +257,9 @@ export default function App() {
               <button
                 type="button"
                 disabled={!nextTask || locked}
-                onClick={() => nextTask && openTask(nextTask.id)}
+                onClick={() =>
+                  nextTask && openTask(nextTask.id)
+                }
               >
                 Далее →
               </button>
@@ -203,7 +274,9 @@ export default function App() {
             disabled={locked}
             onClick={finishAttempt}
           >
-            {busy ? "Загрузка..." : "Завершить попытку"}
+            {busy
+              ? "Загрузка..."
+              : "Завершить попытку"}
           </button>
         )}
       </section>

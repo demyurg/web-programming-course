@@ -406,3 +406,62 @@ main > p {
   font-size: 14px;
   border-bottom-width: 2px;
 }
+
+
+/* Экран подключения и выбора модуля — L6 */
+
+.connection-panel,
+.module-panel {
+  max-width: 650px;
+  margin: 40px auto;
+  padding: 24px;
+  border: 1px solid #cccccc;
+  border-radius: 12px;
+}
+
+.connection-form {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.connection-form input {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 12px;
+  border: 1px solid #aaaaaa;
+  border-radius: 6px;
+  font: inherit;
+}
+
+.connection-form button {
+  margin-top: 12px;
+}
+
+.module-list {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  margin: 20px 0;
+}
+
+.module-option {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 16px;
+  border: 1px solid #cccccc;
+  border-radius: 8px;
+  cursor: pointer;
+}
+
+.module-count {
+  display: block;
+  margin-top: 6px;
+  opacity: 0.8;
+}
+
+.module-panel button {
+  margin-top: 12px;
+  margin-right: 12px;
+}

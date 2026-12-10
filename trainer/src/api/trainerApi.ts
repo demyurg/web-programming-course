@@ -1,11 +1,27 @@
-import type { Answer, TrainingSet } from "../domain";
 
-const API_BASE = "http://localhost:3001/api";
+import type { Answer, Task } from "../domain";
+
+export type ApiConnection = {
+  address: string;
+  accessCode: string;
+};
+
+export type ModuleInfo = {
+  id: string;
+  title: string;
+  taskCount: number;
+};
+
+export type AvailableSets = {
+  sets: ModuleInfo[];
+  currentAttemptId: string | null;
+};
 
 export type ServerAttempt = {
   id: string;
   setId: string;
   status: "in-progress" | "submitted";
+  tasks: Task[];
   answers: Answer[];
 };
 
@@ -43,25 +59,42 @@ function isAnswer(v: unknown): v is Answer {
      (v.kind === "short-text" && typeof v.text === "string"));
 }
 
-function isTrainingSet(v: unknown): v is TrainingSet {
-  return isObject(v) && typeof v.id === "string" &&
-    typeof v.title === "string" && Array.isArray(v.tasks) &&
-    v.tasks.every(t =>
-      isObject(t) && typeof t.id === "string" &&
-      typeof t.topic === "string" && typeof t.prompt === "string" &&
-      (t.code === undefined || typeof t.code === "string") &&
-      (t.kind === "short-text" ||
-        (t.kind === "single-choice" && Array.isArray(t.options) &&
-          t.options.every(o => isObject(o) &&
-            typeof o.id === "string" && typeof o.label === "string")))
-    );
+function isTask(v: unknown): v is Task {
+  return isObject(v) &&
+    typeof v.id === "string" &&
+    typeof v.topic === "string" &&
+    typeof v.prompt === "string" &&
+    (v.code === undefined || typeof v.code === "string") &&
+    (v.kind === "short-text" ||
+      (v.kind === "single-choice" && Array.isArray(v.options) &&
+        v.options.every(o => isObject(o) &&
+          typeof o.id === "string" && typeof o.label === "string")));
+}
+
+function isAvailableSets(v: unknown): v is AvailableSets {
+  return isObject(v) &&
+    Array.isArray(v.sets) &&
+    v.sets.every(s =>
+      isObject(s) &&
+      typeof s.id === "string" &&
+      typeof s.title === "string" &&
+      typeof s.taskCount === "number" &&
+      Number.isInteger(s.taskCount) &&
+      s.taskCount >= 0
+    ) &&
+    (v.currentAttemptId === null ||
+      typeof v.currentAttemptId === "string");
 }
 
 function isAttempt(v: unknown): v is ServerAttempt {
-  return isObject(v) && typeof v.id === "string" &&
+  return isObject(v) &&
+    typeof v.id === "string" &&
     typeof v.setId === "string" &&
     (v.status === "in-progress" || v.status === "submitted") &&
-    Array.isArray(v.answers) && v.answers.every(isAnswer);
+    Array.isArray(v.tasks) &&
+    v.tasks.every(isTask) &&
+    Array.isArray(v.answers) &&
+    v.answers.every(isAnswer);
 }
 
 function isResult(v: unknown): v is ServerResult {
@@ -77,25 +110,39 @@ function isResult(v: unknown): v is ServerResult {
 
 // Общая функция запроса
 async function request<T>(
+  connection: ApiConnection,
   path: string,
   validate: (v: unknown) => v is T,
   options: RequestInit = {},
   demoFail = false
 ): Promise<T> {
   const headers = new Headers(options.headers);
+
   headers.set("Content-Type", "application/json");
+  headers.set("X-Access-Code", connection.accessCode);
 
   if (demoFail) headers.set("X-Demo-Fail", "1");
 
+  const address = connection.address.trim().replace(/\/+$/, "");
+
   let response: Response;
+
   try {
-    response = await fetch(API_BASE + path, { ...options, headers });
+    response = await fetch(address + "/api" + path, {
+      ...options,
+      headers
+    });
   } catch {
-    throw new ApiError(0, "NETWORK_ERROR", "Нет соединения с сервером.");
+    throw new ApiError(
+      0,
+      "NETWORK_ERROR",
+      "Нет соединения с сервером."
+    );
   }
 
   if (!response.ok) {
     const data = await response.json().catch(() => null);
+
     throw new ApiError(
       response.status,
       data?.error?.code || "HTTP_ERROR",
@@ -106,54 +153,103 @@ async function request<T>(
   const data: unknown = await response.json().catch(() => null);
 
   if (!validate(data)) {
-    throw new ApiError(response.status, "INVALID_DATA", "Некорректные данные сервера.");
+    throw new ApiError(
+      response.status,
+      "INVALID_DATA",
+      "Некорректные данные сервера."
+    );
   }
 
   return data;
 }
 
-// Загрузка модуля
-export function loadSet(setId: string) {
-  return request(`/sets/${setId}`, isTrainingSet);
+// Получение доступных модулей
+export function loadAvailableSets(connection: ApiConnection) {
+  return request(connection, "/available-sets", isAvailableSets);
 }
 
-// Создание попытки
-export function createAttempt(setId: string) {
-  return request("/attempts", isAttempt, {
+// Создание попытки выбранного модуля
+export function createAttempt(
+  connection: ApiConnection,
+  setId: string
+) {
+  return request(connection, "/attempts", isAttempt, {
     method: "POST",
     body: JSON.stringify({ setId }),
   });
 }
 
 // Восстановление попытки
-export function loadAttempt(attemptId: string) {
-  return request(`/attempts/${attemptId}`, isAttempt);
+export function loadAttempt(
+  connection: ApiConnection,
+  attemptId: string
+) {
+  return request(
+    connection,
+    `/attempts/${attemptId}`,
+    isAttempt
+  );
 }
 
 // Сохранение ответа
-export function saveAnswer(attemptId: string, answer: Answer, demoFail = false) {
-  return request(`/attempts/${attemptId}/answers/${answer.taskId}`, isAttempt, {
-    method: "PUT",
-    body: JSON.stringify(answer),
-  }, demoFail);
+export function saveAnswer(
+  connection: ApiConnection,
+  attemptId: string,
+  answer: Answer,
+  demoFail = false
+) {
+  return request(
+    connection,
+    `/attempts/${attemptId}/answers/${answer.taskId}`,
+    isAttempt,
+    {
+      method: "PUT",
+      body: JSON.stringify(answer),
+    },
+    demoFail
+  );
 }
 
 // Удаление ответа
-export function deleteAnswer(attemptId: string, taskId: string) {
-  return request(`/attempts/${attemptId}/answers/${taskId}`, isAttempt, {
-    method: "DELETE",
-  });
+export function deleteAnswer(
+  connection: ApiConnection,
+  attemptId: string,
+  taskId: string
+) {
+  return request(
+    connection,
+    `/attempts/${attemptId}/answers/${taskId}`,
+    isAttempt,
+    {
+      method: "DELETE",
+    }
+  );
 }
 
 // Завершение попытки
-export function submitAttempt(attemptId: string) {
-  return request(`/attempts/${attemptId}/submit`, isResult, {
-    method: "POST",
-    body: JSON.stringify({}),
-  });
+export function submitAttempt(
+  connection: ApiConnection,
+  attemptId: string
+) {
+  return request(
+    connection,
+    `/attempts/${attemptId}/submit`,
+    isResult,
+    {
+      method: "POST",
+      body: JSON.stringify({}),
+    }
+  );
 }
 
 // Получение результата
-export function loadResult(attemptId: string) {
-  return request(`/attempts/${attemptId}/result`, isResult);
+export function loadResult(
+  connection: ApiConnection,
+  attemptId: string
+) {
+  return request(
+    connection,
+    `/attempts/${attemptId}/result`,
+    isResult
+  );
 }

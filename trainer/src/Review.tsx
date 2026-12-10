@@ -99,7 +99,7 @@ export function Review({
       
       {submitted && (
         <button type="button" className="finish" onClick={onRestart} disabled={isActionLoading}>
-          {isActionLoading ? "Загрузка..." : "Начать новую попытку"}
+          {isActionLoading ? "Загрузка..." : "К экрану подключения"}
         </button>
       )}
     </section>
