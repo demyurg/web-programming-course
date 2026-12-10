@@ -1,15 +1,20 @@
-import type { Answer } from "./domain";
+import type { Answer, Task } from "./domain";
 import type { AttemptStatus } from "./attempt";
 
-// Данные, которые приходят от сервера (контракт курса).
 
 export type SetSummary = { id: string; title: string; taskCount: number };
+
+export type AvailableSets = {
+  sets: SetSummary[];
+  currentAttemptId: string | null; 
+};
 
 export type ServerAttempt = {
   id: string;
   setId: string;
   status: AttemptStatus;
   answers: Answer[];
+  tasks: Task[] | undefined; 
 };
 
 export type ResultStatus = "graded" | "pending-review";

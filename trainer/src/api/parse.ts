@@ -1,10 +1,12 @@
-import type { Answer, Option, Task, TrainingSet } from "../domain";
+import type { Answer, Option, Task } from "../domain";
 import type {
+  AvailableSets,
   Result,
   ResultItem,
   ServerAttempt,
   SetSummary,
 } from "../server-model";
+
 
 type Json = Record<string, unknown>;
 
@@ -80,36 +82,48 @@ function parseTask(value: unknown): Task | undefined {
   return undefined;
 }
 
-export function parseTrainingSet(value: unknown): TrainingSet | undefined {
-  if (!isRecord(value)) return undefined;
-  const { id, title, tasks } = value;
-  if (typeof id !== "string" || typeof title !== "string") return undefined;
-  const parsedTasks = parseList(tasks, parseTask);
-  if (parsedTasks === undefined) return undefined;
-  return { id, title, tasks: parsedTasks };
-}
-
 function parseSetSummary(value: unknown): SetSummary | undefined {
   if (!isRecord(value)) return undefined;
-  const { id, title, taskCount } = value;
-  if (typeof id !== "string" || typeof title !== "string" || typeof taskCount !== "number") {
+  const { id, setId, title, taskCount } = value;
+  const key = typeof id === "string" ? id : setId;
+  if (typeof key !== "string" || typeof title !== "string" || typeof taskCount !== "number") {
     return undefined;
   }
-  return { id, title, taskCount };
+  return { id: key, title, taskCount };
 }
 
-export function parseSetList(value: unknown): SetSummary[] | undefined {
-  return parseList(value, parseSetSummary);
+export function parseAvailableSets(value: unknown): AvailableSets | undefined {
+  if (Array.isArray(value)) {
+    const sets = parseList(value, parseSetSummary);
+    return sets === undefined ? undefined : { sets, currentAttemptId: null };
+  }
+  if (!isRecord(value)) return undefined;
+  const { sets, currentAttemptId } = value;
+  const parsedSets = parseList(sets, parseSetSummary);
+  if (parsedSets === undefined) return undefined;
+  const pointer =
+    typeof currentAttemptId === "string"
+      ? currentAttemptId
+      : currentAttemptId === null || currentAttemptId === undefined
+        ? null
+        : undefined;
+  if (pointer === undefined) return undefined;
+  return { sets: parsedSets, currentAttemptId: pointer };
 }
 
 export function parseAttempt(value: unknown): ServerAttempt | undefined {
   if (!isRecord(value)) return undefined;
-  const { id, setId, status, answers } = value;
+  const { id, setId, status, answers, tasks } = value;
   if (typeof id !== "string" || typeof setId !== "string") return undefined;
   if (!isOneOf(status, ATTEMPT_STATUSES)) return undefined;
   const parsedAnswers = parseList(answers, parseAnswer);
   if (parsedAnswers === undefined) return undefined;
-  return { id, setId, status, answers: parsedAnswers };
+  let parsedTasks: Task[] | undefined;
+  if (tasks !== undefined) {
+    parsedTasks = parseList(tasks, parseTask);
+    if (parsedTasks === undefined) return undefined;
+  }
+  return { id, setId, status, answers: parsedAnswers, tasks: parsedTasks };
 }
 
 function parseResultItem(value: unknown): ResultItem | undefined {
@@ -139,7 +153,6 @@ export function parseResult(value: unknown): Result | undefined {
   if (parsedItems === undefined) return undefined;
   return { attemptId, status, score: parsedScore, maxScore, items: parsedItems };
 }
-
 
 export function parseErrorMessage(value: unknown): string | undefined {
   if (!isRecord(value)) return undefined;
