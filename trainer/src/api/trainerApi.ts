@@ -1,5 +1,6 @@
 // Базовый URL учебного сервера
-const API_BASE = 'http://localhost:3001';
+let API_BASE = 'http://localhost:3001';
+let ACCESS_CODE = '';
 
 // Типы ответов сервера
 export type ServerAnswer =
@@ -27,6 +28,26 @@ export type ServerResult = {
   }>;
 };
 
+export type SetSummary = {
+  id: string;
+  title: string;
+  taskCount: number;
+};
+
+export type AvailableSets = {
+  sets: SetSummary[];
+  currentAttemptId: string | null;
+};
+
+// Функции для установки соединения
+export function setApiBaseUrl(url: string): void {
+  API_BASE = url;
+}
+
+export function setAccessCode(code: string): void {
+  ACCESS_CODE = code;
+}
+
 // Вспомогательная функция для запросов
 async function request<T>(
   method: string,
@@ -34,12 +55,18 @@ async function request<T>(
   body?: unknown
 ): Promise<T> {
   const url = `${API_BASE}${path}`;
-  
+
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+  };
+
+  if (ACCESS_CODE) {
+    headers['X-Access-Code'] = ACCESS_CODE;
+  }
+
   const options: RequestInit = {
     method,
-    headers: {
-      'Content-Type': 'application/json',
-    },
+    headers,
   };
 
   if (body !== undefined) {
@@ -52,7 +79,6 @@ async function request<T>(
     throw new Error(`HTTP ${response.status}: ${response.statusText}`);
   }
 
-  // Если нет тела ответа (например, 204 No Content)
   if (response.status === 204) {
     return undefined as T;
   }
@@ -60,7 +86,12 @@ async function request<T>(
   return response.json();
 }
 
-// Получить список модулей
+// Получить список доступных модулей
+export async function getAvailableSets(): Promise<AvailableSets> {
+  return request('GET', '/api/available-sets');
+}
+
+// Получить список модулей (старый эндпоинт)
 export async function getSets(): Promise<Array<{ id: string; title: string; taskCount: number }>> {
   return request('GET', '/api/sets');
 }
@@ -98,7 +129,7 @@ export async function clearAnswer(
 }
 
 // Завершить попытку
-export async function submitAttempt(attemptId: string): Promise<ServerAttempt> {
+export async function submitAttempt(attemptId: string): Promise<ServerResult> {
   return request('POST', `/api/attempts/${attemptId}/submit`, {});
 }
 

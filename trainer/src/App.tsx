@@ -1,30 +1,36 @@
 import { useState, useEffect, useCallback } from 'react';
 import {
+  getAvailableSets,
   getSet,
   createAttempt,
-  saveAnswer,
-  clearAnswer,
+  saveAnswer as saveAnswerRequest,
+  clearAnswer as clearAnswerRequest,
   submitAttempt,
   getResult,
   getAttempt,
+  setApiBaseUrl,
+  setAccessCode,
   type ServerAnswer,
   type ServerAttempt,
   type ServerResult,
+  type SetSummary,
 } from './api/trainerApi';
+import { ConnectionScreen } from './components/ConnectionScreen';
+import { ModuleList } from './components/ModuleList';
 import { TaskList } from './components/TaskList';
 import { TaskCard } from './components/TaskCard';
 import { AnswerInput } from './components/AnswerInput';
 import { AttemptReview } from './components/AttemptReview';
 
-// ID модуля (можно получить с сервера через getSets)
-const SET_ID = 'web-basics';
-
 type RequestStatus = 'idle' | 'loading' | 'success' | 'error';
+
+type AppScreen =
+  | { type: 'connection' }
+  | { type: 'moduleList'; modules: SetSummary[] }
+  | { type: 'attempt'; setTitle: string; tasks: any[] };
 
 export function App() {
   // Состояние данных
-  const [tasks, setTasks] = useState<any[]>([]);
-  const [setTitle, setSetTitle] = useState('');
   const [attempt, setAttempt] = useState<ServerAttempt | null>(null);
   const [result, setResult] = useState<ServerResult | null>(null);
   const [selectedTaskId, setSelectedTaskId] = useState<string | undefined>();
@@ -35,45 +41,63 @@ export function App() {
   const [saveStatus, setSaveStatus] = useState<RequestStatus>('idle');
   const [errorMessage, setErrorMessage] = useState<string>('');
 
-  // Загрузка модуля при старте
-  useEffect(() => {
-    async function loadData() {
-      setLoadStatus('loading');
-      try {
-        const setData = await getSet(SET_ID);
-        setTasks(setData.tasks);
-        setSetTitle(setData.title);
-        setLoadStatus('success');
-      } catch (error) {
-        setErrorMessage('Не удалось загрузить модуль. Убедитесь, что сервер запущен.');
-        setLoadStatus('error');
-      }
+  // Состояния для L6
+  const [screen, setScreen] = useState<AppScreen>({ type: 'connection' });
+  const [isConnecting, setIsConnecting] = useState(false);
+  const [connectionError, setConnectionError] = useState<string | null>(null);
+  const [isCreating, setIsCreating] = useState(false);
+
+  // Подключение к серверу
+  const handleConnect = useCallback(async (apiUrl: string, accessCode: string) => {
+    setIsConnecting(true);
+    setConnectionError(null);
+
+    try {
+      setApiBaseUrl(apiUrl);
+      setAccessCode(accessCode);
+
+      const availableSets = await getAvailableSets();
+
+      setScreen({ type: 'moduleList', modules: availableSets.sets });
+    } catch (error) {
+      setConnectionError(
+        error instanceof Error ? error.message : 'Не удалось подключиться к серверу'
+      );
+    } finally {
+      setIsConnecting(false);
     }
-    loadData();
   }, []);
 
-  // Создание попытки
-  const startAttempt = useCallback(async () => {
-    setLoadStatus('loading');
+  // Выбор модуля и создание попытки
+  const handleSelectModule = useCallback(async (setId: string) => {
+    setIsCreating(true);
+    setErrorMessage('');
+
     try {
-      const newAttempt = await createAttempt(SET_ID);
+      const setData = await getSet(setId);
+      const newAttempt = await createAttempt(setId);
+
       setAttempt(newAttempt);
-      setSelectedTaskId(tasks.length > 0 ? tasks[0].id : undefined);
+      setSelectedTaskId(setData.tasks.length > 0 ? setData.tasks[0].id : undefined);
+      setScreen({ type: 'attempt', setTitle: setData.title, tasks: setData.tasks });
       setLoadStatus('success');
     } catch (error) {
-      setErrorMessage('Не удалось создать попытку.');
-      setLoadStatus('error');
+      setErrorMessage(
+        error instanceof Error ? error.message : 'Не удалось создать попытку'
+      );
+    } finally {
+      setIsCreating(false);
     }
-  }, [tasks]);
+  }, []);
 
   // Сохранение ответа
   const handleSaveAnswer = useCallback(
     async (answer: ServerAnswer) => {
       if (!attempt) return;
-      
+
       setSaveStatus('loading');
       try {
-        const updatedAttempt = await saveAnswer(attempt.id, answer.taskId, answer);
+        const updatedAttempt = await saveAnswerRequest(attempt.id, answer.taskId, answer);
         setAttempt(updatedAttempt);
         setSaveStatus('success');
       } catch (error) {
@@ -88,10 +112,10 @@ export function App() {
   const handleClearAnswer = useCallback(
     async (taskId: string) => {
       if (!attempt) return;
-      
+
       setSaveStatus('loading');
       try {
-        const updatedAttempt = await clearAnswer(attempt.id, taskId);
+        const updatedAttempt = await clearAnswerRequest(attempt.id, taskId);
         setAttempt(updatedAttempt);
         setSaveStatus('success');
       } catch (error) {
@@ -105,8 +129,10 @@ export function App() {
   // Завершение попытки
   const handleSubmit = useCallback(async () => {
     if (!attempt) return;
-    
-    const unansweredCount = tasks.filter((task) => {
+
+    if (screen.type !== 'attempt') return;
+
+    const unansweredCount = screen.tasks.filter((task) => {
       const answer = attempt.answers.find((a) => a.taskId === task.id);
       if (!answer) return true;
       if (answer.kind === 'short-text' && answer.text.trim() === '') return true;
@@ -121,8 +147,7 @@ export function App() {
 
     setSaveStatus('loading');
     try {
-      await submitAttempt(attempt.id);
-      const attemptResult = await getResult(attempt.id);
+      const attemptResult = await submitAttempt(attempt.id);
       setResult(attemptResult);
       setAttempt((prev) => (prev ? { ...prev, status: 'submitted' } : null));
       setSaveStatus('success');
@@ -130,7 +155,29 @@ export function App() {
       setErrorMessage('Не удалось завершить попытку.');
       setSaveStatus('error');
     }
-  }, [attempt, tasks]);
+  }, [attempt, screen]);
+
+  // Экран подключения
+  if (screen.type === 'connection') {
+    return (
+      <ConnectionScreen
+        onConnect={handleConnect}
+        isConnecting={isConnecting}
+        error={connectionError}
+      />
+    );
+  }
+
+  // Экран списка модулей
+  if (screen.type === 'moduleList') {
+    return (
+      <ModuleList
+        modules={screen.modules}
+        onSelect={handleSelectModule}
+        isCreating={isCreating}
+      />
+    );
+  }
 
   // Экран загрузки
   if (loadStatus === 'loading' && !attempt) {
@@ -150,23 +197,6 @@ export function App() {
     );
   }
 
-  // Экран выбора попытки (если ещё не создана)
-  if (!attempt) {
-    return (
-      <div style={{ maxWidth: '600px', margin: '0 auto', padding: '20px' }}>
-        <h1>{setTitle}</h1>
-        <p>Загружено заданий: {tasks.length}</p>
-        <button
-          onClick={startAttempt}
-          disabled={loadStatus === 'loading'}
-          style={{ padding: '12px 24px', fontSize: '16px', cursor: 'pointer' }}
-        >
-          Начать попытку
-        </button>
-      </div>
-    );
-  }
-
   // Экран результата после завершения
   if (result) {
     return (
@@ -179,7 +209,7 @@ export function App() {
           Результат:{' '}
           {result.score !== null ? `${result.score} из ${result.maxScore}` : 'Ожидает проверки'}
         </p>
-        
+
         <h3>Детализация:</h3>
         <ul style={{ listStyle: 'none', padding: 0 }}>
           {result.items.map((item) => (
@@ -214,17 +244,17 @@ export function App() {
   }
 
   // Основной экран прохождения
-  const currentTask = tasks.find((t) => t.id === selectedTaskId);
-  const currentAnswer = attempt.answers.find((a) => a.taskId === selectedTaskId);
-  const isSubmitted = attempt.status === 'submitted';
+  const currentTask = screen.tasks.find((t: any) => t.id === selectedTaskId);
+  const currentAnswer = attempt?.answers.find((a) => a.taskId === selectedTaskId);
+  const isSubmitted = attempt?.status === 'submitted';
   const canEdit = !isSubmitted && saveStatus !== 'loading';
 
   return (
     <div style={{ maxWidth: '800px', margin: '0 auto', padding: '20px' }}>
       <header style={{ borderBottom: '2px solid #eee', paddingBottom: '10px', marginBottom: '20px' }}>
-        <h1 style={{ margin: 0 }}>{setTitle}</h1>
+        <h1 style={{ margin: 0 }}>{screen.setTitle}</h1>
         <p style={{ margin: '5px 0 0', color: '#666' }}>
-          Попытка: {attempt.id} | Ответов: {attempt.answers.length} из {tasks.length}
+          Попытка: {attempt?.id} | Ответов: {attempt?.answers.length} из {screen.tasks.length}
         </p>
         {errorMessage && (
           <p style={{ color: 'red', margin: '10px 0 0' }}>{errorMessage}</p>
@@ -249,10 +279,10 @@ export function App() {
       {viewMode === 'task' && currentTask && (
         <div style={{ display: 'grid', gridTemplateColumns: '1fr 2fr', gap: '24px' }}>
           <TaskList
-            tasks={tasks}
+            tasks={screen.tasks}
             selectedId={selectedTaskId}
             onSelect={setSelectedTaskId}
-            answeredIds={attempt.answers.map((a) => a.taskId)}
+            answeredIds={attempt?.answers.map((a) => a.taskId) || []}
           />
           <div>
             <TaskCard task={currentTask} />
@@ -270,9 +300,9 @@ export function App() {
         </div>
       )}
 
-      {viewMode === 'review' && (
+      {viewMode === 'review' && attempt && (
         <AttemptReview
-          tasks={tasks}
+          tasks={screen.tasks}
           answers={attempt.answers}
           canEdit={canEdit}
           onClear={handleClearAnswer}

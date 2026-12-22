@@ -83,3 +83,16 @@ export function getUnansweredTaskIds(tasks: Task[], answers: Answer[]): string[]
     })
     .map((t) => t.id);
 }
+
+export type AvailableSets = {
+    sets: SetSummary[]
+    currentAttemptId: string | null
+}
+
+export type Attempt = {
+    id: string
+    setId: string
+    tasks: Task[]
+    status: "in-progress" | "submitted"
+    answers: Answer[]
+}
