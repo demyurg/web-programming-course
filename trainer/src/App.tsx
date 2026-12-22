@@ -1,11 +1,16 @@
+
 import { useReducer, useEffect, useState, useRef } from 'react';
 import { getUnansweredTaskIds, type TrainingSet } from './domain.js';
 import { attemptReducer, type AttemptState } from './attemptRules.js';
-import { trainerApi, type AnswerPayload } from './api/trainerApi.js';
+import { trainerApi, type AnswerPayload, type ApiConfig, type AvailableSet } from './api/trainerApi.js';
+import { ConnectScreen } from './components/ConnectScreen.js';
+import { ModuleList } from './components/ModuleList.js';
 import { TaskList } from './components/TaskList.js';
 import { TaskCard } from './components/TaskCard.js';
 import { AnswerInput } from './components/AnswerInput.js';
 import { AttemptReview } from './components/AttemptReview.js';
+
+type Screen = 'connect' | 'modules' | 'trainer';
 
 const initialState: AttemptState = {
   status: 'draft',
@@ -16,15 +21,27 @@ const initialState: AttemptState = {
 
 export function App() {
   const [state, dispatch] = useReducer(attemptReducer, initialState);
-  const [attemptId, setAttemptId] = useState<string | null>(
-    sessionStorage.getItem('attemptId')
-  );
+
+
+  const [screen, setScreen] = useState<Screen>('connect');
+
+  
+  const [apiConfig, setApiConfig] = useState<ApiConfig | null>(null);
+
+  
+  const [availableSets, setAvailableSets] = useState<AvailableSet[]>([]);
+  const [isLoadingModules, setIsLoadingModules] = useState(false);
+  const [modulesError, setModulesError] = useState<string | null>(null);
+
+  
+  const [attemptId, setAttemptId] = useState<string | null>(null);
   const [isLoading, setIsLoading] = useState(true);
   const [apiError, setApiError] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [trainingSet, setTrainingSet] = useState<TrainingSet | null>(null);
 
   const initializedRef = useRef(false);
+
 
   const currentTask = trainingSet?.tasks.find((t) => t.id === state.selectedTaskId);
   const unansweredIds = trainingSet
@@ -35,62 +52,88 @@ export function App() {
     : 0;
   const canEdit = state.status === 'draft';
 
-  useEffect(() => {
-    if (initializedRef.current) return;
-    initializedRef.current = true;
+  const handleConnect = async (baseUrl: string, accessCode: string) => {
+    const config: ApiConfig = { baseUrl, accessCode };
+    setIsLoadingModules(true);
+    setModulesError(null);
 
-    async function init() {
-      setIsLoading(true);
-      setApiError(null);
-      try {
-        let attempt;
-
-        if (attemptId) {
-          attempt = await trainerApi.getAttempt(attemptId);
-        } else {
-          const sets = await trainerApi.getSets();
-          if (sets.length === 0) {
-            throw new Error('Нет доступных модулей на сервере');
-          }
-          const setId = sets[0].id;
-          attempt = await trainerApi.createAttempt(setId);
-          sessionStorage.setItem('attemptId', attempt.attemptId);
-        }
-        let trainingSetData = attempt.trainingSet;
-        if (!trainingSetData && attempt.setId) {
-          trainingSetData = await trainerApi.getSet(attempt.setId);
-        }
-
-        if (!trainingSetData) {
-          throw new Error('Не удалось получить данные модуля с сервера');
-        }
-
-        setTrainingSet(trainingSetData);
-        const attemptWithSet = {
-          ...attempt,
-          trainingSet: trainingSetData,
-        };
-        dispatch({ type: 'SYNC_FROM_SERVER', attempt: attemptWithSet });
-      } catch (err) {
-        const message = err instanceof Error ? err.message : 'Ошибка сети';
-        setApiError(message);
-        if (attemptId) {
-          sessionStorage.removeItem('attemptId');
-          setAttemptId(null);
-        }
-      } finally {
-        setIsLoading(false);
-      }
+    try {
+      const sets = await trainerApi.getAvailableSets(config);
+      setApiConfig(config);
+      setAvailableSets(sets);
+      setScreen('modules');
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Ошибка подключения';
+      setModulesError(message);
+    } finally {
+      setIsLoadingModules(false);
     }
+  };
 
-    init();
-  }, []);
+ const handleSelectModule = async (setId: string) => {
+  if (!apiConfig) return;
+  setIsLoading(true);
+  setApiError(null);
+  try {
+    const attempt = await trainerApi.createAttempt(apiConfig, setId);
+    setAttemptId(attempt.attemptId);  // ← теперь это строка, не undefined
 
+    // trainingSet уже собран в normalizeAttempt, но title подставим из availableSets
+    const chosen = availableSets.find((s) => s.id === setId);
+    const trainingSetData: TrainingSet = {
+      ...attempt.trainingSet!,
+      title: attempt.trainingSet?.title || chosen?.title || setId,
+    };
+    setTrainingSet(trainingSetData);
+
+    const attemptWithSet = { ...attempt, trainingSet: trainingSetData };
+    dispatch({ type: 'SYNC_FROM_SERVER', attempt: attemptWithSet });
+    setScreen('trainer');
+  } catch (err) {
+    const message = err instanceof Error ? err.message : 'Ошибка создания попытки';
+    setApiError(message);
+  } finally {
+    setIsLoading(false);
+  }
+};
+
+  useEffect(() => {
+  if (screen !== 'trainer' || initializedRef.current || !apiConfig || !attemptId) return;
+  initializedRef.current = true;
+
+
+  const cfg = apiConfig;
+  const aid = attemptId;
+
+  async function restore() {
+  setIsLoading(true);
+  setApiError(null);
+  try {
+    const attempt = await trainerApi.getAttempt(cfg, aid);
+    const trainingSetData = attempt.trainingSet;
+    if (!trainingSetData) throw new Error('Нет данных модуля в ответе сервера');
+    setTrainingSet(trainingSetData);
+    dispatch({ type: 'SYNC_FROM_SERVER', attempt });
+  } catch (err) {
+    const message = err instanceof Error ? err.message : 'Ошибка восстановления';
+    setApiError(message);
+  } finally {
+    setIsLoading(false);
+  }
+}
+
+  restore();
+}, [screen, apiConfig, attemptId]);
+
+  // === Обработчики ответов ===
   const handleSetAnswer = async (answer: AnswerPayload) => {
-    if (!attemptId) return;
+    console.log('111')
+    console.log(apiConfig)
+    console.log()
+    if (!apiConfig || !attemptId) return;
     setApiError(null);
     try {
-      await trainerApi.saveAnswer(attemptId, answer.taskId, answer);
+      await trainerApi.saveAnswer(apiConfig, attemptId, answer.taskId, answer);
       dispatch({ type: 'SET_ANSWER', answer });
     } catch (err) {
       setApiError('Не удалось сохранить ответ. Проверьте соединение.');
@@ -98,10 +141,10 @@ export function App() {
   };
 
   const handleClearAnswer = async (taskId: string) => {
-    if (!attemptId) return;
+    if (!apiConfig || !attemptId) return;
     setApiError(null);
     try {
-      await trainerApi.deleteAnswer(attemptId, taskId);
+      await trainerApi.deleteAnswer(apiConfig, attemptId, taskId);
       dispatch({ type: 'CLEAR_ANSWER', taskId });
     } catch (err) {
       setApiError('Не удалось удалить ответ. Проверьте соединение.');
@@ -109,7 +152,7 @@ export function App() {
   };
 
   const handleSubmit = async () => {
-    if (!attemptId) return;
+    if (!apiConfig || !attemptId) return;
     if (unansweredIds.length > 0) {
       const confirmed = window.confirm(
         `Осталось незаполненных заданий: ${unansweredIds.length}. Завершить попытку?`
@@ -119,7 +162,7 @@ export function App() {
     setIsSubmitting(true);
     setApiError(null);
     try {
-      await trainerApi.submitAttempt(attemptId);
+      await trainerApi.submitAttempt(apiConfig, attemptId);
       dispatch({ type: 'SUBMIT' });
     } catch (err) {
       setApiError('Не удалось завершить попытку. Проверьте соединение.');
@@ -128,47 +171,58 @@ export function App() {
     }
   };
 
-
   const handleRetry = () => {
-    sessionStorage.removeItem('attemptId');
-    window.location.reload();
+    setAttemptId(null);
+    setTrainingSet(null);
+    setScreen('connect');
+    initializedRef.current = false;
   };
 
-
-  if (isLoading) {
+  // === ЭКРАН ПОДКЛЮЧЕНИЯ ===
+  if (screen === 'connect') {
     return (
-      <div style={{ padding: '20px', textAlign: 'center' }}>Загрузка...</div>
+      <ConnectScreen
+        onConnect={handleConnect}
+        error={modulesError}
+        isLoading={isLoadingModules}
+      />
     );
   }
 
+  // === ЭКРАН СПИСКА МОДУЛЕЙ ===
+  if (screen === 'modules') {
+    return (
+      <ModuleList
+        sets={availableSets}
+        onSelect={handleSelectModule}
+        isLoading={isLoadingModules}
+        error={modulesError}
+      />
+    );
+  }
+
+  // === ЭКРАН ЗАГРУЗКИ ===
+  if (isLoading) {
+    return <div style={{ padding: '20px', textAlign: 'center' }}>Загрузка...</div>;
+  }
+
+  // === КРИТИЧЕСКАЯ ОШИБКА ===
   if (apiError && !trainingSet) {
     return (
       <div style={{ padding: '20px', textAlign: 'center' }}>
         <p style={{ color: '#c62828' }}>Ошибка: {apiError}</p>
-        <button
-          onClick={handleRetry}
-          style={{ padding: '10px 20px', cursor: 'pointer' }}
-        >
-          Начать заново
+        <button onClick={handleRetry} style={{ padding: '10px 20px', cursor: 'pointer' }}>
+          Вернуться к подключению
         </button>
       </div>
     );
   }
 
   if (!trainingSet) {
-    return (
-      <div style={{ padding: '20px', textAlign: 'center' }}>
-        Не удалось загрузить модуль.
-        <button
-          onClick={handleRetry}
-          style={{ padding: '10px 20px', marginLeft: '10px', cursor: 'pointer' }}
-        >
-          Повторить
-        </button>
-      </div>
-    );
+    return <div style={{ padding: '20px', textAlign: 'center' }}>Не удалось загрузить модуль.</div>;
   }
 
+  // === ЭКРАН ЗАВЕРШЁННОЙ ПОПЫТКИ ===
   if (state.status === 'submitted') {
     return (
       <div style={{ maxWidth: '600px', margin: '0 auto', padding: '20px' }}>
@@ -182,9 +236,13 @@ export function App() {
           onClear={handleClearAnswer}
           onBackToTask={(id) => dispatch({ type: 'SELECT_TASK', taskId: id })}
         />
+        <button onClick={handleRetry} style={{ marginTop: '20px', padding: '10px 20px', cursor: 'pointer' }}>
+          Вернуться к списку модулей
+        </button>
       </div>
     );
   }
+console.log('🔍 DEBUG status:', state.status, 'canEdit:', canEdit, 'attemptId:', attemptId);
 
   return (
     <div style={{ maxWidth: '600px', margin: '0 auto', padding: '20px' }}>
@@ -207,19 +265,13 @@ export function App() {
         <div style={{ display: 'flex', gap: '10px' }}>
           <button
             onClick={() => dispatch({ type: 'SET_VIEW_MODE', mode: 'task' })}
-            style={{
-              fontWeight: state.viewMode === 'task' ? 'bold' : 'normal',
-              cursor: 'pointer',
-            }}
+            style={{ fontWeight: state.viewMode === 'task' ? 'bold' : 'normal', cursor: 'pointer' }}
           >
             Задание
           </button>
           <button
             onClick={() => dispatch({ type: 'SET_VIEW_MODE', mode: 'review' })}
-            style={{
-              fontWeight: state.viewMode === 'review' ? 'bold' : 'normal',
-              cursor: 'pointer',
-            }}
+            style={{ fontWeight: state.viewMode === 'review' ? 'bold' : 'normal', cursor: 'pointer' }}
           >
             Обзор ({state.answers.length}/{trainingSet.tasks.length})
           </button>
@@ -256,20 +308,11 @@ export function App() {
               unansweredIds={unansweredIds}
             />
             {currentTask && (
-              <div
-                style={{
-                  marginTop: '20px',
-                  padding: '16px',
-                  border: '1px solid #ccc',
-                  borderRadius: '8px',
-                }}
-              >
+              <div style={{ marginTop: '20px', padding: '16px', border: '1px solid #ccc', borderRadius: '8px' }}>
                 <TaskCard task={currentTask} />
                 <AnswerInput
                   task={currentTask}
-                  currentAnswer={state.answers.find(
-                    (a) => a.taskId === currentTask.id
-                  )}
+                  currentAnswer={state.answers.find((a) => a.taskId === currentTask.id)}
                   canEdit={canEdit}
                   onChange={handleSetAnswer}
                   onClear={() => handleClearAnswer(currentTask.id)}
@@ -287,14 +330,7 @@ export function App() {
           />
         )}
 
-        <div
-          style={{
-            marginTop: '20px',
-            display: 'flex',
-            justifyContent: 'flex-end',
-            gap: '10px',
-          }}
-        >
+        <div style={{ marginTop: '20px', display: 'flex', justifyContent: 'flex-end', gap: '10px' }}>
           <button
             onClick={handleSubmit}
             disabled={isSubmitting}

@@ -30,33 +30,37 @@ export function attemptReducer(state: AttemptState, action: AttemptAction): Atte
 
   switch (action.type) {
     case 'SET_ANSWER':
+      console.log("1")
       return {
         ...state,
         answers: updateAnswer(state.answers, action.answer),
       };
     case 'CLEAR_ANSWER':
+      console.log("2")
       return {
         ...state,
         answers: state.answers.filter((a) => a.taskId !== action.taskId),
       };
     case 'SUBMIT':
+      console.log("3")
       return { ...state, status: 'submitted', viewMode: 'review' };
     case 'SELECT_TASK':
+      console.log("4")
       return { ...state, selectedTaskId: action.taskId, viewMode: 'task' };
     case 'SET_VIEW_MODE':
+      console.log("5")
       return { ...state, viewMode: action.mode };
     case 'SYNC_FROM_SERVER': {
-      const trainingSet = action.attempt.trainingSet;
-      const tasks = trainingSet?.tasks ?? [];
-
-      return {
-        ...state,
-        answers: action.attempt.answers ?? [],
-        status: action.attempt.status === 'submitted' ? 'submitted' : 'draft',
-        viewMode: action.attempt.status === 'submitted' ? 'review' : 'task',
-        selectedTaskId: state.selectedTaskId ?? tasks[0]?.id,
-      };
-    }
+  const tasks = action.attempt.trainingSet?.tasks ?? [];
+  const serverStatus = action.attempt.status;
+  return {
+    ...state,
+    answers: action.attempt.answers ?? [],
+    status: serverStatus === 'submitted' ? 'submitted' : 'draft',
+    viewMode: serverStatus === 'submitted' ? 'review' : 'task',
+    selectedTaskId: state.selectedTaskId ?? tasks[0]?.id,
+  };
+}
     default:
       return state;
   }
